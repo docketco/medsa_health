@@ -517,15 +517,32 @@ const mapped = (data||[]).map(s => ({
     if (!ok) { setCheckingPin(false); setPinError(true); return }
     setPinError(false)
 
-    // New-device check - fails OPEN: if the table doesn't exist yet, or
-    // localStorage isn't available, this device is treated as trusted
-    // and login proceeds normally rather than getting stuck on a
-    // challenge that can't be completed. checkingPin deliberately stays
-    // true (keeping Sign In disabled) all the way through this and the
-    // OTP send below - it used to reset right after the password check,
-    // so a second click while this was still running fired a second
-    // send_device_otp, silently overwriting the code already shown with
-    // a new one and invalidating whatever the first click's code was.
+    // Real gap found live-testing: a bulk-imported temp password kept
+    // working indefinitely - nothing ever forced a change away from it.
+    // Checked right after the password itself is confirmed right, before
+    // the device-trust check below, so the forced change is the very
+    // next thing that happens, not something deferred past login.
+    const { data: credRow } = await supabase.from('staff_credentials').select('must_change_password').eq('medsa_id', selected.id).maybeSingle()
+    if (credRow?.must_change_password) {
+      setCheckingPin(false)
+      setStage('force_password_change')
+      return
+    }
+    await continueLoginAfterPasswordVerified()
+  }
+
+  // New-device check - fails OPEN: if the table doesn't exist yet, or
+  // localStorage isn't available, this device is treated as trusted and
+  // login proceeds normally rather than getting stuck on a challenge
+  // that can't be completed. checkingPin deliberately stays true (keeping
+  // Sign In disabled) all the way through this and the OTP send below -
+  // it used to reset right after the password check, so a second click
+  // while this was still running fired a second send_device_otp,
+  // silently overwriting the code already shown with a new one and
+  // invalidating whatever the first click's code was. Shared by the
+  // normal PIN path and the forced-password-change path below - both
+  // land here once the real password (old or freshly chosen) is confirmed.
+  async function continueLoginAfterPasswordVerified() {
     const deviceId = getOrCreateDeviceId()
     if (deviceId) {
       const { data: trustRow, error: trustErr } = await supabase.from('staff_device_trust')
@@ -547,6 +564,18 @@ const mapped = (data||[]).map(s => ({
     finishLogin()
   }
 
+  const [forcedNewPassword,setForcedNewPassword]=useState('')
+  const [forcingPasswordChange,setForcingPasswordChange]=useState(false)
+  const [forcePasswordError,setForcePasswordError]=useState(null)
+  async function handleForcePasswordChange() {
+    setForcingPasswordChange(true); setForcePasswordError(null)
+    const { error } = await supabase.rpc('set_staff_password', { p_medsa_id: selected.id, p_new_password: forcedNewPassword })
+    if (error) { setForcingPasswordChange(false); setForcePasswordError(error.message || 'Could not set your new password - try a stronger one.'); return }
+    await supabase.from('staff_credentials').update({ must_change_password: false }).eq('medsa_id', selected.id)
+    setForcingPasswordChange(false); setForcedNewPassword('')
+    await continueLoginAfterPasswordVerified()
+  }
+
   return (
     <div style={{minHeight:'100vh',background:C.beige,display:'flex',alignItems:'center',justifyContent:'center',padding:'40px 20px'}}>
       <div style={{width:'100%',maxWidth:420}}>
@@ -556,6 +585,7 @@ const mapped = (data||[]).map(s => ({
           <div style={{fontSize:'13px',color:C.textSub,marginTop:'4px'}}>
             {stage==='pick'&&'Select your account to sign in'}
             {stage==='pin'&&'Enter your PIN'}
+            {stage==='force_password_change'&&'Set a new password'}
             {stage==='device_otp'&&'Verify this device'}
             {(stage==='forgot'||stage==='forgot_otp')&&'Reset your password'}
           </div>
@@ -592,6 +622,17 @@ const mapped = (data||[]).map(s => ({
               <Btn variant="primary" style={{flex:1}} onClick={handlePinConfirm} disabled={checkingPin||!pin}>{checkingPin?'Checking...':'Sign in'}</Btn>
             </div>
             <div onClick={()=>{setForgotError(null);setStage('forgot')}} style={{fontSize:'12px',color:C.green,textAlign:'center',cursor:'pointer'}}>Forgot password?</div>
+          </div>
+        )}
+        {stage==='force_password_change'&&(
+          <div style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'14px',padding:'24px'}}>
+            <div style={{fontSize:'14px',fontWeight:600,marginBottom:'6px',textAlign:'center'}}>Choose your own password</div>
+            <div style={{fontSize:'12px',color:C.textSub,marginBottom:'18px',textAlign:'center',lineHeight:1.5}}>This account is still using its one-time temporary password - set a real one of your own to continue.</div>
+            <input type="password" value={forcedNewPassword} onChange={e=>{setForcedNewPassword(e.target.value);setForcePasswordError(null)}} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)"
+              onKeyDown={e=>e.key==='Enter'&&!forcingPasswordChange&&forcedNewPassword&&handleForcePasswordChange()}
+              style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',textAlign:'center',marginBottom:'14px',boxSizing:'border-box'}}/>
+            {forcePasswordError&&<div style={{fontSize:'12px',color:C.red,textAlign:'center',marginBottom:'14px'}}>{forcePasswordError}</div>}
+            <Btn variant="primary" style={{width:'100%'}} onClick={handleForcePasswordChange} disabled={forcingPasswordChange||!forcedNewPassword}>{forcingPasswordChange?'Saving…':'Set password & continue'}</Btn>
           </div>
         )}
         {stage==='device_otp'&&(
@@ -4600,15 +4641,26 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
         // it. A practice manager can still revoke it later if needed.
         practitioner_portal_enabled: row.role==='doctor' || rowIsNurse,
         practitioner_portal_granted_by: 'onboarding', practitioner_portal_granted_at: new Date().toISOString(),
+        // Real gap found live-testing: nothing forced a change away from
+        // the temp password once issued - it just kept working
+        // indefinitely if nobody bothered. Cleared the moment they
+        // actually set their own (see StaffLogin's force-change step).
+        must_change_password: true,
       })
       if (insErr) { skippedRows.push(`${row.full_name} - ${insErr.message}`); continue }
       // A fixed password shared by every bulk-imported account (as this
       // used to be) is a real credential leak risk - it's sitting in
       // plain sight in the deployed frontend bundle. Each person now
       // gets their own random one-time temp password instead, shown
-      // once here for the practice manager to hand off.
+      // once here for the practice manager to hand off AND (best-effort,
+      // never blocks the import if it fails/isn't configured - see
+      // send_onboarding_email.js) emailed directly to the new hire.
       const tempPassword = generateTempPassword()
       await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
+      fetch('/api/staff/send_onboarding_email', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ email: row.email.trim(), fullName: row.full_name, medsaId, tempPassword }),
+      }).catch(()=>{})
       newLogins.push({ name: row.full_name, medsaId, tempPassword })
       imported++
     }
@@ -4753,7 +4805,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
         Staff import: {bulkImportResult.imported} of {bulkImportResult.total} rows imported{bulkImportResult.skipped>0?`, ${bulkImportResult.skipped} skipped`:''}.
         {bulkImportResult.skippedRows?.length>0&&<div style={{marginTop:'4px'}}>Skipped: {bulkImportResult.skippedRows.join(', ')}</div>}
         {bulkImportResult.newLogins?.length>0&&<div style={{marginTop:'8px'}}>
-          <div style={{fontWeight:600,marginBottom:'4px'}}>One-time temporary passwords - write these down, they won't be shown again:</div>
+          <div style={{fontWeight:600,marginBottom:'4px'}}>One-time temporary passwords - write these down, they won't be shown again. Also emailed directly to each new hire where an email address was given (best-effort - if no email provider is connected yet, that part silently no-ops and this list is the real handoff):</div>
           {bulkImportResult.newLogins.map(l=>(
             <div key={l.medsaId}>{l.name} ({l.medsaId}): {l.tempPassword}</div>
           ))}
