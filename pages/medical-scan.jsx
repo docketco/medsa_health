@@ -105,6 +105,16 @@ export default function MedicalScanPage() {
     setCheckingPin(true); setPinError(null)
     const { data: ok } = await supabase.rpc('verify_staff_password', { p_medsa_id: selectedStaff.medsa_id, p_password: pin })
     if (!ok) { setCheckingPin(false); setPinError("That PIN doesn't match."); return }
+    // Same forced-change-on-first-login gap closed in ClinicOps's own
+    // StaffLogin, reused here since this is the SAME staff_credentials
+    // account - a bulk-imported temp password must not keep working
+    // indefinitely just because this is a different app's login screen.
+    const { data: credRow } = await supabase.from('staff_credentials').select('must_change_password').eq('medsa_id', selectedStaff.medsa_id).maybeSingle()
+    if (credRow?.must_change_password) { setCheckingPin(false); setMustChangePassword(true); return }
+    await finishProfessionalLogin()
+  }
+
+  async function finishProfessionalLogin() {
     const res = await fetch('/api/medical_scan/start_professional_session', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ medsaId: selectedStaff.medsa_id }),
     })
@@ -113,6 +123,19 @@ export default function MedicalScanPage() {
     if (data.status !== 'OK') { setPinError(data.message || 'Could not verify eligibility.'); return }
     setToken(data.token); setVerifiedLabel(data.verifiedLabel); setSessionKind('professional'); setMedsaId(data.medsaId)
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ token: data.token, verifiedLabel: data.verifiedLabel, medsaId: data.medsaId })) } catch {}
+  }
+
+  const [mustChangePassword, setMustChangePassword] = useState(false)
+  const [forcedNewPassword, setForcedNewPassword] = useState('')
+  const [forcingPasswordChange, setForcingPasswordChange] = useState(false)
+  const [forcePasswordError, setForcePasswordError] = useState(null)
+  async function handleForcePasswordChange() {
+    setForcingPasswordChange(true); setForcePasswordError(null)
+    const { error } = await supabase.rpc('set_staff_password', { p_medsa_id: selectedStaff.medsa_id, p_new_password: forcedNewPassword })
+    if (error) { setForcingPasswordChange(false); setForcePasswordError(error.message || 'Could not set your new password - try a stronger one.'); return }
+    await supabase.from('staff_credentials').update({ must_change_password: false }).eq('medsa_id', selectedStaff.medsa_id)
+    setForcingPasswordChange(false); setForcedNewPassword(''); setMustChangePassword(false); setCheckingPin(true)
+    await finishProfessionalLogin()
   }
 
   // ── Emergency responder (institutional email OTP) ──────────────────────
@@ -204,6 +227,14 @@ export default function MedicalScanPage() {
                     {s.full_name} <span style={{ color: C.textMuted, fontSize: '11px' }}>({s.role === 'doctor' ? 'Doctor' : 'Nurse'})</span>
                   </div>
                 ))}
+              </>
+            ) : mustChangePassword ? (
+              <>
+                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Choose your own password</div>
+                <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>This account is still using its one-time temporary password - set a real one to continue.</div>
+                <input type="password" value={forcedNewPassword} onChange={e => { setForcedNewPassword(e.target.value); setForcePasswordError(null) }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                {forcePasswordError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{forcePasswordError}</div>}
+                <button onClick={handleForcePasswordChange} disabled={forcingPasswordChange || !forcedNewPassword} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{forcingPasswordChange ? 'Saving…' : 'Set password & continue'}</button>
               </>
             ) : (
               <>
