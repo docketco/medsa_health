@@ -569,9 +569,18 @@ const mapped = (data||[]).map(s => ({
   const [forcePasswordError,setForcePasswordError]=useState(null)
   async function handleForcePasswordChange() {
     setForcingPasswordChange(true); setForcePasswordError(null)
-    const { error } = await supabase.rpc('set_staff_password', { p_medsa_id: selected.id, p_new_password: forcedNewPassword })
-    if (error) { setForcingPasswordChange(false); setForcePasswordError(error.message || 'Could not set your new password - try a stronger one.'); return }
-    await supabase.from('staff_credentials').update({ must_change_password: false }).eq('medsa_id', selected.id)
+    // Real bug found live-testing: set_staff_password only ever writes
+    // when pin_hash is still null (a one-time-onboarding guard) - it
+    // silently no-ops for an account that already has a temp password,
+    // which is every bulk-imported account this screen exists for. The
+    // real reset needs service_role (admin_reset_staff_password), so
+    // this goes through a server route instead of a direct client RPC.
+    const res = await fetch('/api/staff/force_change_password', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ medsaId: selected.id, oldPassword: pin, newPassword: forcedNewPassword }),
+    })
+    const data = await res.json()
+    if (data.status !== 'OK') { setForcingPasswordChange(false); setForcePasswordError(data.message || 'Could not set your new password - try a stronger one.'); return }
     setForcingPasswordChange(false); setForcedNewPassword('')
     await continueLoginAfterPasswordVerified()
   }
