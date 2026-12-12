@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { extractScannedToken } from '../lib/scannedPatientCode'
 import C from '../components/shared/colours'
 import QrScanner from '../components/QrScanner'
+
+const STORAGE_KEY = 'medsa_medical_scan_professional_session'
 
 // medsa.health/medical-scan - built per your call: the general-public QR
 // (today's /emergency, no login, anyone who scans it) is going away - a
@@ -20,9 +22,17 @@ import QrScanner from '../components/QrScanner'
 //   not a standing account.
 // Once verified either way, this shows the SAME deeper, unredacted data a
 // verified professional needs (DOB, medsa_id included - unlike the public
-// card, which strips both), never stored client-side beyond this session.
-// /emergency itself is not yet retired - this is the replacement to build
-// out first, per your call, before that happens.
+// card, which strips both). /emergency itself is not yet retired - this is
+// the replacement to build out first, per your call, before that happens.
+//
+// The professional login stays signed in across visits/reloads (a real
+// session token in localStorage, 30 days), per your call - re-entering a
+// PIN every single scan isn't realistic for someone using this throughout
+// a shift. Single device at a time, same real mechanism ClinicOps's own
+// StaffLogin already uses: a new login elsewhere overwrites this medsa_id's
+// session row, and a 30s poll here notices the mismatch and signs the old
+// device out. The responder path does NOT persist - it's a one-time,
+// per-incident email verification with no standing identity to remember.
 
 const EPC_ROLES = ['doctor']
 
@@ -30,6 +40,51 @@ export default function MedicalScanPage() {
   const [method, setMethod] = useState(null) // null | 'professional' | 'responder'
   const [token, setToken] = useState(null)
   const [verifiedLabel, setVerifiedLabel] = useState(null)
+  const [sessionKind, setSessionKind] = useState(null) // 'professional' | 'institutional_email'
+  const [medsaId, setMedsaId] = useState(null)
+  const [restoring, setRestoring] = useState(true)
+  const [kickedOutMessage, setKickedOutMessage] = useState(null)
+
+  // Stay signed in, per your call - a professional's session survives a
+  // page reload/new browser tab, not just the one visit. Only the
+  // professional path persists this way; the responder path is a one-time
+  // per-incident email OTP with no standing identity worth remembering.
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
+      if (saved?.token && saved?.medsaId) {
+        setToken(saved.token); setVerifiedLabel(saved.verifiedLabel); setSessionKind('professional'); setMedsaId(saved.medsaId)
+      }
+    } catch {}
+    setRestoring(false)
+  }, [])
+
+  function signOutLocally(message) {
+    try { localStorage.removeItem(STORAGE_KEY) } catch {}
+    setToken(null); setVerifiedLabel(null); setSessionKind(null); setMedsaId(null); setMethod(null)
+    if (message) setKickedOutMessage(message)
+  }
+
+  function handleSignOut() {
+    if (medsaId) supabase.from('medical_scan_sessions').delete().eq('medsa_id', medsaId).eq('kind', 'professional').then(() => {})
+    signOutLocally(null)
+  }
+
+  // Single device at a time, per your call - same real mechanism ClinicOps's
+  // own StaffLogin already uses: a new login elsewhere overwrites this
+  // medsa_id's row, and this poll notices the token no longer matches and
+  // signs this device out. Fails open (a poll error just skips a check,
+  // never locks someone out over a flaky request).
+  useEffect(() => {
+    if (sessionKind !== 'professional' || !medsaId || !token) return
+    const interval = setInterval(async () => {
+      const { data, error } = await supabase.from('medical_scan_sessions').select('token').eq('medsa_id', medsaId).eq('kind', 'professional').maybeSingle()
+      if (!error && (!data || data.token !== token)) {
+        signOutLocally('You were signed out because this account was signed in on another device.')
+      }
+    }, 30000)
+    return () => clearInterval(interval)
+  }, [sessionKind, medsaId, token])
 
   // ── Professional (doctor/nurse) login ───────────────────────────────────
   const [staffList, setStaffList] = useState(null)
@@ -56,7 +111,8 @@ export default function MedicalScanPage() {
     const data = await res.json()
     setCheckingPin(false)
     if (data.status !== 'OK') { setPinError(data.message || 'Could not verify eligibility.'); return }
-    setToken(data.token); setVerifiedLabel(data.verifiedLabel)
+    setToken(data.token); setVerifiedLabel(data.verifiedLabel); setSessionKind('professional'); setMedsaId(data.medsaId)
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ token: data.token, verifiedLabel: data.verifiedLabel, medsaId: data.medsaId })) } catch {}
   }
 
   // ── Emergency responder (institutional email OTP) ──────────────────────
@@ -90,7 +146,7 @@ export default function MedicalScanPage() {
     const data = await res.json()
     setVerifyingOtp(false)
     if (data.status !== 'OK') { setOtpError(data.message || "That code doesn't match."); return }
-    setToken(data.token); setVerifiedLabel(data.verifiedLabel)
+    setToken(data.token); setVerifiedLabel(data.verifiedLabel); setSessionKind('institutional_email')
   }
 
   // ── Scan + lookup ────────────────────────────────────────────────────────
@@ -107,6 +163,7 @@ export default function MedicalScanPage() {
     })
     const data = await res.json()
     setLookingUp(false)
+    if (res.status === 401) { signOutLocally(data.message || 'Your session has expired - sign in again.'); return }
     if (data.status !== 'OK') { setLookupError(data.message || 'Could not look this up.'); return }
     setResult(data)
   }
@@ -117,7 +174,11 @@ export default function MedicalScanPage() {
         <div style={{ fontSize: '11px', color: C.textMuted, textAlign: 'center', marginBottom: '6px', letterSpacing: '0.5px', textTransform: 'uppercase' }}>Medsa Medical Scanner</div>
         <div style={{ fontSize: '12px', color: C.textSub, textAlign: 'center', marginBottom: '20px', lineHeight: 1.5 }}>For credentialed medical personnel only - scan a patient's Medsa or Emergency Card QR to see their active conditions, allergies, medications and emergency contact.</div>
 
-        {!token && !method && (
+        {kickedOutMessage && !token && <div style={{ background: C.amberLight, border: `0.5px solid ${C.amber}`, borderRadius: '10px', padding: '12px 14px', marginBottom: '14px', fontSize: '12px', color: C.amber }}>{kickedOutMessage}</div>}
+
+        {restoring && <div style={{ textAlign: 'center', fontSize: '12px', color: C.textMuted }}>Loading…</div>}
+
+        {!restoring && !token && !method && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div onClick={() => { setMethod('professional'); loadStaffList() }} style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px', cursor: 'pointer' }}>
               <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '4px' }}>I'm a doctor or nurse</div>
@@ -180,7 +241,10 @@ export default function MedicalScanPage() {
 
         {token && !result && (
           <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
-            <div style={{ fontSize: '12px', color: C.green || '#1f8a5f', fontWeight: 600, marginBottom: '14px' }}>✓ Verified as {verifiedLabel}</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <div style={{ fontSize: '12px', color: C.green || '#1f8a5f', fontWeight: 600 }}>✓ Verified as {verifiedLabel}</div>
+              {sessionKind === 'professional' && <span onClick={handleSignOut} style={{ fontSize: '11px', color: C.textMuted, cursor: 'pointer', textDecoration: 'underline' }}>Sign out</span>}
+            </div>
             {!scanning
               ? <button onClick={() => setScanning(true)} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>Scan patient's QR code</button>
               : <QrScanner onScan={handleScanned} onCancel={() => setScanning(false)} />}

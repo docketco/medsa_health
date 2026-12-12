@@ -14,12 +14,24 @@
 // EPC_TRACK_ROLES/is_nurse in ClinicOpsApp.jsx exactly, the real government-
 // cert-backed roles, not the Accredited Register ones (no government cert
 // behind those, so not strong enough for this).
+//
+// Stay-signed-in + single-device, per your call: same real mechanism
+// ClinicOps's own StaffLogin already uses (staff_sessions, one row per
+// medsa_id, a 30s client poll that signs a stale device out) - reused here
+// as its own table (medical_scan_staff_sessions) rather than sharing
+// ClinicOps's, since a doctor charting on a clinic desktop and carrying
+// this scanner on their phone at the same time is the normal case, not
+// something that should kick either one out. Deleting any existing row
+// for this medsa_id before inserting the new one is what actually
+// enforces "logged in elsewhere kicks the old device out" - the old
+// device's session_token stops matching what's in the table the moment
+// this runs, same as ClinicOps's kickedOutMessage poll detects.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
-const SESSION_MINUTES = 60
+const REMEMBER_DAYS = 30
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
@@ -34,11 +46,13 @@ export default async function handler(req, res) {
   if (!eligible) return res.status(403).json({ status: 'ERROR', message: "This account isn't credentialed for the medical scanner (needs a real e-PC on file as a doctor or nurse)." })
 
   const token = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
-  const expiresAt = new Date(Date.now() + SESSION_MINUTES * 60 * 1000).toISOString()
+  const expiresAt = new Date(Date.now() + REMEMBER_DAYS * 24 * 60 * 60 * 1000).toISOString()
+
+  await supabase.from('medical_scan_sessions').delete().eq('medsa_id', staff.medsa_id).eq('kind', 'professional')
   const { error: insErr } = await supabase.from('medical_scan_sessions').insert({
     token, kind: 'professional', verified_label: staff.full_name, medsa_id: staff.medsa_id, expires_at: expiresAt,
   })
   if (insErr) return res.status(500).json({ status: 'ERROR', message: 'Could not start a session - try again.' })
 
-  return res.status(200).json({ status: 'OK', token, verifiedLabel: staff.full_name, expiresAt })
+  return res.status(200).json({ status: 'OK', token, verifiedLabel: staff.full_name, medsaId: staff.medsa_id, expiresAt })
 }
