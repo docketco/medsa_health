@@ -1446,7 +1446,17 @@ function AdultTransferBanner({ isEn, patient, onPatientUpdated, onSwitchToPatien
   const show = isChildDependent && !patient.adult_transfer_choice && ageYears!=null && ageYears>=16
   // Locks at 19 now (a full year past 18), per your call - matches
   // adult_transfer_auto_flag.js's own real lock point, not the old 18.
-  const overdue = show && ageYears>=19
+  // Real gap you flagged: ageYears here is pure client-side math, which can
+  // cross 19 hours before adult_transfer_auto_flag.js (the daily cron,
+  // 09:00 UTC) actually sets pending_deletion_at and makes isReadOnly true
+  // anywhere else in the app - this banner used to claim "permanently
+  // read-only" during that whole gap when nothing was actually locked yet.
+  // pending_deletion_at is the one real signal of enforcement; crossing 19
+  // without it yet just means the cron hasn't run today.
+  const crossedNineteen = show && ageYears>=19
+  const actuallyLocked = !!patient.pending_deletion_at
+  const overdue = crossedNineteen && actuallyLocked
+  const pendingLock = crossedNineteen && !actuallyLocked
   const [transferModalOpen,setTransferModalOpen]=useState(false)
   const [transferHkid,setTransferHkid]=useState(patient.hkid||'')
   const [transferPhone,setTransferPhone]=useState('')
@@ -1466,6 +1476,14 @@ function AdultTransferBanner({ isEn, patient, onPatientUpdated, onSwitchToPatien
       })
       const data = await res.json()
       if (data.status === 'CREATED' && data.paymentUrl) { window.location.href = data.paymentUrl; return }
+      if (data.status === 'UPGRADED') {
+        // Already subscribed - the extra head(s) were just added to the existing
+        // subscription (prorated, invoiced immediately), no checkout redirect needed.
+        // Retry the conversion that was blocked - it'll pass now.
+        setStartingGuardianCheckout(false)
+        await convertToGuardianDependent()
+        return
+      }
       setGuardianBlockReason(r => ({ ...r, error: data.message || 'Could not start checkout.' }))
     } finally {
       setStartingGuardianCheckout(false)
@@ -1580,6 +1598,8 @@ function AdultTransferBanner({ isEn, patient, onPatientUpdated, onSwitchToPatien
         <div style={{fontSize:'12.5px',color:overdue?C.red:C.amber,fontWeight:700,marginBottom:'4px'}}>
           {overdue
             ? (isEn?`${patient.full_name||'This profile'} is 19+ and now permanently read-only - no history is ever deleted automatically. Transfer, convert, or export below to unlock it again.`:`${patient.full_name||'此檔案'}已滿19歲,現為永久唯讀 - 系統不會自動刪除任何記錄。請於下方選擇轉移、轉換或匯出以重新解鎖。`)
+            : pendingLock
+            ? (isEn?`${patient.full_name||'This profile'} just turned 19 - it will become read-only within the next day once Medsa's daily check runs, but isn't locked yet. Transfer, convert, or export below before then, or just wait for it to lock automatically.`:`${patient.full_name||'此檔案'}剛滿19歲 - 將於Medsa每日檢查運行後(一天內)成為唯讀,但目前尚未鎖定。請於下方選擇轉移、轉換或匯出,或等待系統自動鎖定。`)
             : (isEn?`${patient.full_name||'This profile'} is 16+ - time to decide what happens to this profile as an adult.`:`${patient.full_name||'此檔案'}已年滿16歲 - 請決定此檔案成年後的去向。`)}
         </div>
         <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px',lineHeight:1.5}}>{isEn?"Transfer it to their own account (all history goes with them), convert it to a Guardian dependent if you're staying in control of their care, or export a keepsake copy now. Nothing is ever deleted automatically - the real records stay on file indefinitely unless you later choose to delete them yourself, years from now.":'可轉移為其本人帳戶(所有記錄將一併轉移)、轉為Guardian受養人(由您繼續管理其照護)、或現在匯出紀念副本。系統不會自動刪除任何記錄 - 除非您日後(多年後)主動選擇刪除,否則記錄將永久保留。'}</div>
@@ -11245,6 +11265,15 @@ function ProfileSwitcherModal({ open, onClose, activePatient, onSwitch, onAddChi
       })
       const data = await res.json()
       if (data.status==='CREATED' && data.paymentUrl) { window.location.href = data.paymentUrl; return }
+      if (data.status === 'UPGRADED') {
+        // Already subscribed - the extra head was added to the existing
+        // subscription directly (prorated, invoiced immediately), no
+        // checkout redirect. Patch the paid count locally so the profile
+        // that was locked unlocks right away, without a full reload.
+        setManagingAdult(a => a ? { ...a, guardian_paid_profile_count: 4 + data.extraHeads } : a)
+        setSubscribing(false)
+        return
+      }
       setSubscribeError(data.message || 'Could not start checkout.')
     } catch {
       setSubscribeError('Could not reach the server - try again.')
@@ -11592,6 +11621,15 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
       })
       const data = await res.json()
       if (data.status === 'CREATED' && data.paymentUrl) { window.location.href = data.paymentUrl; return }
+      if (data.status === 'UPGRADED') {
+        // Already subscribed - the extra head(s) were just added to the existing
+        // subscription (prorated, invoiced immediately), no checkout redirect needed.
+        // Retry creating the profile - it'll pass the paid-count check now.
+        setStartingGuardianCheckout(false)
+        setGuardianBlock(null)
+        await handleSubmit()
+        return
+      }
       setGuardianBlock(b => ({ ...b, error: data.message || 'Could not start checkout.' }))
     } finally {
       setStartingGuardianCheckout(false)
