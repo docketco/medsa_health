@@ -136,7 +136,48 @@ function EmergencyCardSetup({ open, onClose, consented, onConsent, onNav, liveCo
   const activeLiveMedications = liveMedications.filter(isMedicationActive)
   const [savingConsent, setSavingConsent] = useState(false)
   const [showAddToHome, setShowAddToHome] = useState(false)
+  const [showPhysicalCardForm, setShowPhysicalCardForm] = useState(false)
+  const [pcAddr1, setPcAddr1] = useState('')
+  const [pcAddr2, setPcAddr2] = useState('')
+  const [pcDistrict, setPcDistrict] = useState('')
+  const [pcRegion, setPcRegion] = useState('')
+  const [pcPhone, setPcPhone] = useState('')
+  const [pcSubmitting, setPcSubmitting] = useState(false)
+  const [pcError, setPcError] = useState('')
   if (!open) return null
+
+  async function handleRequestPhysicalCard() {
+    if (!pcAddr1.trim() || !pcDistrict.trim() || !pcRegion.trim()) {
+      setPcError('Address line 1, district, and region are required.')
+      return
+    }
+    setPcError('')
+    setPcSubmitting(true)
+    try {
+      const res = await fetch('/api/patient/create_physical_card_checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patientId: p.id,
+          addressLine1: pcAddr1.trim(),
+          addressLine2: pcAddr2.trim() || undefined,
+          district: pcDistrict.trim(),
+          region: pcRegion.trim(),
+          phone: pcPhone.trim() || undefined,
+        }),
+      })
+      const data = await res.json()
+      if (data.status === 'CREATED' && data.paymentUrl) {
+        window.location.href = data.paymentUrl
+        return
+      }
+      setPcError(data.message || 'Physical cards aren\'t available for order yet — check back soon.')
+    } catch {
+      setPcError('Something went wrong. Please try again.')
+    } finally {
+      setPcSubmitting(false)
+    }
+  }
 
   // Activating for the first time generates a stable, unguessable token
   // (not rotated on later re-activation - see the migration note on
@@ -293,6 +334,25 @@ function EmergencyCardSetup({ open, onClose, consented, onConsent, onNav, liveCo
             </div>
           )}
 
+          {showPhysicalCardForm&&(
+            <div onClick={()=>!pcSubmitting&&setShowPhysicalCardForm(false)} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:310,display:'flex',alignItems:'center',justifyContent:'center',padding:'16px'}}>
+              <div onClick={e=>e.stopPropagation()} style={{background:'#fff',borderRadius:'16px',padding:'22px',maxWidth:360,width:'100%',fontSize:'13px',color:C.text,lineHeight:1.6,maxHeight:'85vh',overflowY:'auto'}}>
+                <div style={{fontWeight:700,marginBottom:'10px'}}>Request a physical card</div>
+                <div style={{marginBottom:'12px',color:C.textMuted,fontSize:'12px'}}>We'll post a blank courtesy card with your QR pre-printed to this address.</div>
+                <input value={pcAddr1} onChange={e=>setPcAddr1(e.target.value)} placeholder="Address line 1" style={{width:'100%',boxSizing:'border-box',padding:'10px',borderRadius:'8px',border:`0.5px solid ${C.border}`,fontSize:'13px',marginBottom:'8px',fontFamily:'inherit'}} />
+                <input value={pcAddr2} onChange={e=>setPcAddr2(e.target.value)} placeholder="Address line 2 (optional)" style={{width:'100%',boxSizing:'border-box',padding:'10px',borderRadius:'8px',border:`0.5px solid ${C.border}`,fontSize:'13px',marginBottom:'8px',fontFamily:'inherit'}} />
+                <input value={pcDistrict} onChange={e=>setPcDistrict(e.target.value)} placeholder="District" style={{width:'100%',boxSizing:'border-box',padding:'10px',borderRadius:'8px',border:`0.5px solid ${C.border}`,fontSize:'13px',marginBottom:'8px',fontFamily:'inherit'}} />
+                <input value={pcRegion} onChange={e=>setPcRegion(e.target.value)} placeholder="Region (HK Island / Kowloon / NT)" style={{width:'100%',boxSizing:'border-box',padding:'10px',borderRadius:'8px',border:`0.5px solid ${C.border}`,fontSize:'13px',marginBottom:'8px',fontFamily:'inherit'}} />
+                <input value={pcPhone} onChange={e=>setPcPhone(e.target.value)} placeholder="Phone (optional)" style={{width:'100%',boxSizing:'border-box',padding:'10px',borderRadius:'8px',border:`0.5px solid ${C.border}`,fontSize:'13px',marginBottom:'12px',fontFamily:'inherit'}} />
+                {pcError&&<div style={{color:C.red,fontSize:'12px',marginBottom:'10px'}}>{pcError}</div>}
+                <div style={{display:'flex',gap:'8px'}}>
+                  <Btn style={{flex:1}} onClick={()=>setShowPhysicalCardForm(false)} disabled={pcSubmitting}>Cancel</Btn>
+                  <Btn style={{flex:1}} onClick={handleRequestPhysicalCard} disabled={pcSubmitting}>{pcSubmitting?'…':'Continue to pay'}</Btn>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div style={{background:C.brownLight,border:`0.5px solid ${C.border}`,borderRadius:'12px',padding:'12px 14px',marginBottom:'14px',fontSize:'12px',color:C.brown,lineHeight:1.5}}>
             ◇ <strong>Physical card:</strong> Medsa provides a blank courtesy card with your QR pre-printed. Fill in fields by hand from the information above. Keep it in your wallet. Note: you are responsible for keeping the handwritten fields accurate. Scanning the QR always retrieves live verified data.
           </div>
@@ -307,7 +367,7 @@ function EmergencyCardSetup({ open, onClose, consented, onConsent, onNav, liveCo
             </button>
           </div>
           <div style={{display:'flex',gap:'8px'}}>
-            <Btn style={{flex:1,fontSize:'12px'}} onClick={()=>alert('Request a physical courtesy card from Medsa — coming soon.')}>Request physical card</Btn>
+            <Btn style={{flex:1,fontSize:'12px'}} onClick={()=>{setPcError('');setShowPhysicalCardForm(true)}}>Request physical card</Btn>
             <Btn variant="danger" style={{flex:1,fontSize:'12px'}} onClick={handleDeactivate} disabled={savingConsent}>{savingConsent?'…':'Deactivate card'}</Btn>
           </div>
           <Btn style={{width:'100%',marginTop:'8px'}} onClick={onClose}>Close</Btn>
@@ -12619,6 +12679,17 @@ export default function PatientApp({ liveData={} }) {
       }).catch(() => setAutoPurchaseNotice({ ok: false, text: 'Could not reach Medsa to verify this payment - contact Medsa with your payment confirmation.' }))
       window.history.replaceState({}, '', window.location.pathname)
     } else if (params.get('bump_cancelled') === '1') {
+      setAutoPurchaseNotice({ ok: false, text: 'Checkout was cancelled - nothing was charged.' })
+      window.history.replaceState({}, '', window.location.pathname)
+    } else if (params.get('physical_card_started') === '1' && sessionId) {
+      fetch('/api/patient/verify_physical_card_checkout', {
+        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ sessionId }),
+      }).then(r=>r.json()).then(data => {
+        if (data.status === 'OK') setAutoPurchaseNotice({ ok: true, text: 'Payment confirmed - your physical card will be printed and posted shortly.' })
+        else setAutoPurchaseNotice({ ok: false, text: data.message || 'Could not verify this payment - contact Medsa with your payment confirmation.' })
+      }).catch(() => setAutoPurchaseNotice({ ok: false, text: 'Could not reach Medsa to verify this payment - contact Medsa with your payment confirmation.' }))
+      window.history.replaceState({}, '', window.location.pathname)
+    } else if (params.get('physical_card_cancelled') === '1') {
       setAutoPurchaseNotice({ ok: false, text: 'Checkout was cancelled - nothing was charged.' })
       window.history.replaceState({}, '', window.location.pathname)
     }
