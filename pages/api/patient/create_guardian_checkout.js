@@ -60,7 +60,7 @@ export default async function handler(req, res) {
   const { patientId } = req.body || {}
   if (!patientId) return res.status(400).json({ status: 'ERROR', message: 'patientId is required.' })
 
-  const { data: patient } = await supabase.from('patients').select('id, full_name, phone, guardian_stripe_customer_id').eq('id', patientId).maybeSingle()
+  const { data: patient } = await supabase.from('patients').select('id, full_name, phone, guardian_stripe_customer_id, guardian_stripe_subscription_id, guardian_subscription_active').eq('id', patientId).maybeSingle()
   if (!patient) return res.status(404).json({ status: 'ERROR', message: 'Patient not found.' })
 
   const { data: dependents } = await supabase.from('patients')
@@ -72,6 +72,49 @@ export default async function handler(req, res) {
 
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY)
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://medsa.health'
+
+  // Real gap you flagged: re-running checkout while already subscribed used
+  // to always create a BRAND-NEW Stripe subscription (mode: 'subscription'
+  // below), which would charge the base package a second time instead of
+  // just topping up the extra-heads count. If there's already a live
+  // subscription, update IT directly instead - add or adjust the add-on
+  // line item's quantity on the existing subscription (Stripe prorates and
+  // invoices immediately for just the incremental heads) rather than going
+  // through Checkout again at all.
+  if (patient.guardian_subscription_active && patient.guardian_stripe_subscription_id) {
+    let existingSub
+    try {
+      existingSub = await stripe.subscriptions.retrieve(patient.guardian_stripe_subscription_id)
+    } catch {
+      existingSub = null
+    }
+    if (existingSub && (existingSub.status === 'active' || existingSub.status === 'trialing')) {
+      const addonUnitAmount = Math.round(GUARDIAN_ADDON_PER_HEAD_HKD * 100)
+      const addonItem = existingSub.items.data.find(it => it.price?.unit_amount === addonUnitAmount && it.price?.recurring?.interval === 'year')
+      if (extraHeads > 0) {
+        if (addonItem) {
+          await stripe.subscriptionItems.update(addonItem.id, { quantity: extraHeads, proration_behavior: 'always_invoice' })
+        } else {
+          await stripe.subscriptionItems.create({
+            subscription: existingSub.id,
+            price_data: {
+              currency: 'hkd',
+              product_data: { name: `Medsa Guardian - additional profiles beyond the package (annual)` },
+              unit_amount: addonUnitAmount,
+              recurring: { interval: 'year' },
+            },
+            quantity: extraHeads,
+            proration_behavior: 'always_invoice',
+          })
+        }
+      } else if (addonItem && addonItem.quantity > 0) {
+        // Dependent count dropped back to within the package - stop billing for heads no longer needed.
+        await stripe.subscriptionItems.update(addonItem.id, { quantity: 0, proration_behavior: 'always_invoice' })
+      }
+      await supabase.from('patients').update({ guardian_paid_profile_count: GUARDIAN_PACKAGE_SIZE + extraHeads }).eq('id', patientId)
+      return res.status(200).json({ status: 'UPGRADED', extraHeads, addonPriceHkd })
+    }
+  }
 
   let customerId = patient.guardian_stripe_customer_id
   if (!customerId) {
