@@ -81,6 +81,35 @@ export default async function handler(req, res) {
   // line item's quantity on the existing subscription (Stripe prorates and
   // invoices immediately for just the incremental heads) rather than going
   // through Checkout again at all.
+  async function upgradeExistingSubscription(sub) {
+    const addonUnitAmount = Math.round(GUARDIAN_ADDON_PER_HEAD_HKD * 100)
+    const addonItem = sub.items.data.find(it => it.price?.unit_amount === addonUnitAmount && it.price?.recurring?.interval === 'year')
+    if (extraHeads > 0) {
+      if (addonItem) {
+        await stripe.subscriptionItems.update(addonItem.id, { quantity: extraHeads, proration_behavior: 'always_invoice' })
+      } else {
+        await stripe.subscriptionItems.create({
+          subscription: sub.id,
+          price_data: {
+            currency: 'hkd',
+            product_data: { name: `Medsa Guardian - additional profiles beyond the package (annual)` },
+            unit_amount: addonUnitAmount,
+            recurring: { interval: 'year' },
+          },
+          quantity: extraHeads,
+          proration_behavior: 'always_invoice',
+        })
+      }
+    } else if (addonItem && addonItem.quantity > 0) {
+      // Dependent count dropped back to within the package - stop billing for heads no longer needed.
+      await stripe.subscriptionItems.update(addonItem.id, { quantity: 0, proration_behavior: 'always_invoice' })
+    }
+    await supabase.from('patients').update({
+      guardian_paid_profile_count: GUARDIAN_PACKAGE_SIZE + extraHeads,
+      guardian_stripe_subscription_id: sub.id, guardian_subscription_active: true,
+    }).eq('id', patientId)
+  }
+
   if (patient.guardian_subscription_active && patient.guardian_stripe_subscription_id) {
     let existingSub
     try {
@@ -89,29 +118,7 @@ export default async function handler(req, res) {
       existingSub = null
     }
     if (existingSub && (existingSub.status === 'active' || existingSub.status === 'trialing')) {
-      const addonUnitAmount = Math.round(GUARDIAN_ADDON_PER_HEAD_HKD * 100)
-      const addonItem = existingSub.items.data.find(it => it.price?.unit_amount === addonUnitAmount && it.price?.recurring?.interval === 'year')
-      if (extraHeads > 0) {
-        if (addonItem) {
-          await stripe.subscriptionItems.update(addonItem.id, { quantity: extraHeads, proration_behavior: 'always_invoice' })
-        } else {
-          await stripe.subscriptionItems.create({
-            subscription: existingSub.id,
-            price_data: {
-              currency: 'hkd',
-              product_data: { name: `Medsa Guardian - additional profiles beyond the package (annual)` },
-              unit_amount: addonUnitAmount,
-              recurring: { interval: 'year' },
-            },
-            quantity: extraHeads,
-            proration_behavior: 'always_invoice',
-          })
-        }
-      } else if (addonItem && addonItem.quantity > 0) {
-        // Dependent count dropped back to within the package - stop billing for heads no longer needed.
-        await stripe.subscriptionItems.update(addonItem.id, { quantity: 0, proration_behavior: 'always_invoice' })
-      }
-      await supabase.from('patients').update({ guardian_paid_profile_count: GUARDIAN_PACKAGE_SIZE + extraHeads }).eq('id', patientId)
+      await upgradeExistingSubscription(existingSub)
       return res.status(200).json({ status: 'UPGRADED', extraHeads, addonPriceHkd })
     }
   }
@@ -121,6 +128,22 @@ export default async function handler(req, res) {
     const customer = await stripe.customers.create({ name: patient.full_name, metadata: { patient_id: patient.id } })
     customerId = customer.id
     await supabase.from('patients').update({ guardian_stripe_customer_id: customerId }).eq('id', patient.id)
+  } else {
+    // Automatic duplicate-subscription guard, per your call: don't just
+    // trust guardian_subscription_active/guardian_stripe_subscription_id on
+    // the DB row (that's exactly the field that went stale and let the old
+    // bug double-charge ikea kau for real) - ask Stripe itself, live, for
+    // ANY active/trialing subscription already on this customer before ever
+    // creating a second one. This is what makes a duplicate structurally
+    // impossible going forward, not just something an admin gets alerted to
+    // after the fact.
+    const liveSubs = await stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 10 })
+    const liveTrialing = await stripe.subscriptions.list({ customer: customerId, status: 'trialing', limit: 10 })
+    const existingLive = [...liveSubs.data, ...liveTrialing.data][0]
+    if (existingLive) {
+      await upgradeExistingSubscription(existingLive)
+      return res.status(200).json({ status: 'UPGRADED', extraHeads, addonPriceHkd })
+    }
   }
 
   const session = await stripe.checkout.sessions.create({

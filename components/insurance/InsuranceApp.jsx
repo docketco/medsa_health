@@ -1819,16 +1819,53 @@ function PolicyRosterScreen({ company }) {
   const [policies,setPolicies]=useState([])
   const [search,setSearch]=useState('')
   const [loading,setLoading]=useState(true)
+  const [confirmingId,setConfirmingId]=useState(null)
+  const [confirmedByName,setConfirmedByName]=useState('')
+  const [paymentReference,setPaymentReference]=useState('')
+  const [confirmError,setConfirmError]=useState(null)
+  const [confirming,setConfirming]=useState(false)
 
   async function load() {
     setLoading(true)
     const { data } = await supabase.from('agent_policies')
-      .select('id, patient_name, plan_name, policy_number, status, premium, start_date, renewal_date, underwriter_status, underwriter_decision_reason, agents(full_name)')
+      .select('id, patient_name, plan_name, policy_number, status, premium, start_date, renewal_date, underwriter_status, underwriter_decision_reason, contract_ready_at, patient_signed_at, renewal_terms_confirmed_at, agents(full_name)')
       .eq('institution_id', company.institutionRefId).order('created_at', { ascending: false })
     setPolicies(data||[])
     setLoading(false)
   }
   useEffect(() => { load() }, [company.id])
+
+  // Two separate moments this screen is the ONLY place that can move a
+  // policy forward, because only the insurer's own back-office really
+  // knows the money landed: first issuance (quote, approved by
+  // underwriting, waiting on premium) and a renewal (terms locked in by
+  // the agent once the patient signed, waiting on the renewal premium).
+  // Never the agent, on either - see mark_premium_received.js /
+  // confirm_renewal.js for why.
+  const needsPremium = policies.filter(p => p.underwriter_status==='approved' && p.status==='quote')
+  const needsRenewalConfirm = policies.filter(p => p.status==='renewal_in_progress' && p.renewal_terms_confirmed_at)
+  const actionable = [...needsPremium.map(p=>({...p, _kind:'issue'})), ...needsRenewalConfirm.map(p=>({...p, _kind:'renew'}))]
+
+  async function submitConfirm(p) {
+    if (!confirmedByName.trim()) { setConfirmError("Enter who's confirming this - it's kept on the audit record."); return }
+    setConfirming(true)
+    setConfirmError(null)
+    const endpoint = p._kind==='renew' ? '/api/insurer/confirm_renewal' : '/api/insurer/mark_premium_received'
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ policyId: p.id, institutionId: company.institutionRefId, confirmedByName: confirmedByName.trim(), paymentReference: paymentReference.trim()||null }),
+      })
+      const json = await res.json()
+      if (json.status !== 'OK') throw new Error(json.message || 'Could not confirm.')
+      setConfirmingId(null); setConfirmedByName(''); setPaymentReference('')
+      load()
+    } catch (e) {
+      setConfirmError(e.message)
+    } finally {
+      setConfirming(false)
+    }
+  }
 
   const filtered = policies.filter(p => {
     const q = search.trim().toLowerCase()
@@ -1838,6 +1875,29 @@ function PolicyRosterScreen({ company }) {
 
   return (
     <div style={{padding:'16px'}}>
+      {actionable.length>0&&<div style={{marginBottom:'18px'}}>
+        <SecLabel>Needs your confirmation ({actionable.length})</SecLabel>
+        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px',lineHeight:1.5}}>Only your back-office can confirm the premium actually landed - this is the one step that activates a policy or a renewal. Enter who's confirming for the audit record.</div>
+        {actionable.map(p=>(
+          <Card key={`${p._kind}-${p.id}`} style={{padding:'12px 16px',marginBottom:'8px',background:C.navyLight}}>
+            <div style={{fontSize:'13px',fontWeight:600}}>{p.patient_name} - {p.plan_name}</div>
+            <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'8px'}}>{p._kind==='renew' ? `Renewal ready - HK$${p.premium}/mo from ${p.renewal_date?new Date(p.renewal_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''}, patient signed` : `Underwriter approved - awaiting premium`}</div>
+            {confirmingId===`${p._kind}-${p.id}` ? (
+              <div>
+                <input value={confirmedByName} onChange={e=>setConfirmedByName(e.target.value)} placeholder="Your name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px',fontFamily:'inherit'}}/>
+                <input value={paymentReference} onChange={e=>setPaymentReference(e.target.value)} placeholder="Payment reference (optional)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'8px',fontFamily:'inherit'}}/>
+                {confirmError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'8px'}}>{confirmError}</div>}
+                <div style={{display:'flex',gap:'8px'}}>
+                  <Btn style={{flex:1,fontSize:'12px'}} onClick={()=>{setConfirmingId(null);setConfirmError(null)}}>Cancel</Btn>
+                  <Btn variant="primary" style={{flex:1,fontSize:'12px'}} disabled={confirming} onClick={()=>submitConfirm(p)}>{confirming?'Confirming…':'Confirm premium received'}</Btn>
+                </div>
+              </div>
+            ) : (
+              <Btn variant="primary" style={{width:'100%',fontSize:'12px'}} onClick={()=>{setConfirmingId(`${p._kind}-${p.id}`);setConfirmedByName('');setPaymentReference('');setConfirmError(null)}}>Confirm premium received</Btn>
+            )}
+          </Card>
+        ))}
+      </div>}
       <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search by patient, plan, or policy number…" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',background:'#fff',outline:'none',fontFamily:'inherit',boxSizing:'border-box',marginBottom:'14px'}}/>
       {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
       {!loading&&filtered.length===0&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>{policies.length===0?'No policies on file yet.':'No policies match your search.'}</div>}

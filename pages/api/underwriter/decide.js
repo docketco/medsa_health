@@ -45,14 +45,13 @@ export default async function handler(req, res) {
       // UPDATE commits first flips the row out of 'pending', and the
       // second one's WHERE clause then matches nothing - caught below by
       // checking the affected row actually came back, not assumed.
-      // status does NOT flip to 'active' here any more (reverted, per
-      // your call on how agents really handle this in HK: the agent is
-      // the one who delivers the outcome and actually collects the
-      // premium, the insurer never touches the client directly at this
-      // stage) - a policy now sits status='quote' + underwriter_status=
-      // 'approved' ("approved, awaiting payment") until the agent marks
-      // the payment received (pages/api/agent/confirm_payment.js), which
-      // is the only place status ever becomes 'active'.
+      // status does NOT flip to 'active' here - a policy now sits
+      // status='quote' + underwriter_status='approved' ("approved,
+      // awaiting payment") until the insurer's own back-office confirms
+      // the premium actually landed (pages/api/insurer/mark_premium_
+      // received.js), which is the only place status ever becomes
+      // 'active'. Not the agent any more - an agent confirming their own
+      // commission-earning payment was a real conflict of interest.
       const { data: updated } = await supabase.from('agent_policies').update({
         underwriter_status: 'approved', underwriter_id: underwriterId || null, underwriter_decided_at: nowIso, underwriter_decision_reason: reason || null,
       }).eq('id', policyId).eq('underwriter_status', 'pending').select('id')

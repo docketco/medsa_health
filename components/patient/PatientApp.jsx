@@ -1452,6 +1452,7 @@ function Confetti({ onDone }) {
 // "nothing paid" (1) - the two are different and this is the one place
 // that tells them apart, so every caller uses this instead of reading
 // guardian_paid_profile_count directly.
+const GUARDIAN_MAX_DEPENDENTS = 8 // hard cap, enforced again server-side by a DB trigger - this is just the earlier, friendlier UX message
 function guardianEffectivePaidCount(guardian) {
   const today = new Date().toISOString().slice(0,10)
   const isActive = !!guardian?.guardian_subscription_active && (!guardian?.guardian_subscription_expires_at || guardian.guardian_subscription_expires_at >= today)
@@ -11717,6 +11718,11 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
         supabase.from('patients').select('id', { count: 'exact', head: true }).eq('parent_patient_id', parentPatient.id),
       ])
       const { paidCount, needsPackage } = guardianEffectivePaidCount(guardian)
+      if ((depCount||0) >= GUARDIAN_MAX_DEPENDENTS) {
+        setSaving(false)
+        setError(`This Guardian account already has ${GUARDIAN_MAX_DEPENDENTS} dependents, the maximum allowed on one account.`)
+        return
+      }
       if ((depCount||0)+1 > paidCount) {
         setSaving(false)
         setGuardianBlock({ depCount: (depCount||0)+1, paidCount, needsPackage })
