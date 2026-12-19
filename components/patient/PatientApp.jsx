@@ -249,7 +249,7 @@ function EmergencyCardSetup({ open, onClose, consented, onConsent, onNav, liveCo
             · It updates automatically as my records are updated<br/>
             · I cannot selectively withhold fields from the emergency card<br/>
             · I can deactivate this consent at any time from Settings<br/>
-            · Medsa is not liable for information on any physical card I self-complete
+            · If I order a printed card, it's personalized with my name and my own QR code, generated from this same information - keeping it current is on me (deactivating or updating my records updates what the QR shows, but doesn't reprint a card already in hand)
           </div>
           <Btn variant="primary" style={{width:'100%',marginBottom:'8px',padding:'14px'}} onClick={handleActivate} disabled={savingConsent}>{savingConsent?'Activating…':'I agree — activate my emergency card'}</Btn>
           <Btn style={{width:'100%'}} onClick={()=>setStep('intro')} disabled={savingConsent}>Back</Btn>
@@ -338,7 +338,7 @@ function EmergencyCardSetup({ open, onClose, consented, onConsent, onNav, liveCo
             <div onClick={()=>!pcSubmitting&&setShowPhysicalCardForm(false)} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:310,display:'flex',alignItems:'center',justifyContent:'center',padding:'16px'}}>
               <div onClick={e=>e.stopPropagation()} style={{background:'#fff',borderRadius:'16px',padding:'22px',maxWidth:360,width:'100%',fontSize:'13px',color:C.text,lineHeight:1.6,maxHeight:'85vh',overflowY:'auto'}}>
                 <div style={{fontWeight:700,marginBottom:'10px'}}>Request a physical card</div>
-                <div style={{marginBottom:'12px',color:C.textMuted,fontSize:'12px'}}>We'll post a blank courtesy card with your QR pre-printed to this address.</div>
+                <div style={{marginBottom:'12px',color:C.textMuted,fontSize:'12px'}}>Personalized with your name on the front and your own QR code on the back - posted to this address.</div>
                 <input value={pcAddr1} onChange={e=>setPcAddr1(e.target.value)} placeholder="Address line 1" style={{width:'100%',boxSizing:'border-box',padding:'10px',borderRadius:'8px',border:`0.5px solid ${C.border}`,fontSize:'13px',marginBottom:'8px',fontFamily:'inherit'}} />
                 <input value={pcAddr2} onChange={e=>setPcAddr2(e.target.value)} placeholder="Address line 2 (optional)" style={{width:'100%',boxSizing:'border-box',padding:'10px',borderRadius:'8px',border:`0.5px solid ${C.border}`,fontSize:'13px',marginBottom:'8px',fontFamily:'inherit'}} />
                 <input value={pcDistrict} onChange={e=>setPcDistrict(e.target.value)} placeholder="District" style={{width:'100%',boxSizing:'border-box',padding:'10px',borderRadius:'8px',border:`0.5px solid ${C.border}`,fontSize:'13px',marginBottom:'8px',fontFamily:'inherit'}} />
@@ -354,7 +354,7 @@ function EmergencyCardSetup({ open, onClose, consented, onConsent, onNav, liveCo
           )}
 
           <div style={{background:C.brownLight,border:`0.5px solid ${C.border}`,borderRadius:'12px',padding:'12px 14px',marginBottom:'14px',fontSize:'12px',color:C.brown,lineHeight:1.5}}>
-            ◇ <strong>Physical card:</strong> Medsa provides a blank courtesy card with your QR pre-printed. Fill in fields by hand from the information above. Keep it in your wallet. Note: you are responsible for keeping the handwritten fields accurate. Scanning the QR always retrieves live verified data.
+            ◇ <strong>Physical card:</strong> Medsa prints it with your name on the front and your own personal QR code on the back - nothing to fill in by hand. Keep it in your wallet. Scanning the QR always retrieves your live, up-to-date verified data, not a snapshot from when it was printed.
           </div>
           <div style={{display:'flex',gap:'8px',marginBottom:'10px'}}>
             <button onClick={()=>alert('Add your Medsa Emergency Card to Apple Wallet — coming in Phase 3.')} style={{flex:1,border:'none',borderRadius:'10px',padding:'11px',fontSize:'12px',fontWeight:600,cursor:'pointer',fontFamily:'inherit',background:'#000',color:'#fff',display:'flex',alignItems:'center',justifyContent:'center',gap:'6px'}}>

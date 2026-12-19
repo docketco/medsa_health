@@ -65,7 +65,7 @@ export default function MedsaAdminPage() {
             neither is core to the insurer/agent/patient bridge this app
             is now scoped to. ConfinementHelpersTab and VerifiedProsTab
             left defined/untouched below (frozen, not deleted). */}
-        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
+        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['cardorders','badge','Card Orders'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
           <div key={k} onClick={()=>setTab(k)} style={{position:'relative',flex:1,minWidth:70,padding:'10px',borderRadius:'8px',textAlign:'center',fontSize:'13px',fontWeight:600,cursor:'pointer',background:tab===k?C.green:C.card,color:tab===k?'#fff':C.text,display:'flex',flexDirection:'column',alignItems:'center',gap:'4px'}}>
             {k==='agentverification'&&pendingAgentCount>0&&<span style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{pendingAgentCount}</span>}
             <Icon name={ic} size={18}/>
@@ -85,6 +85,7 @@ export default function MedsaAdminPage() {
       {false&&tab==='underwriting' && <UnderwritingQueueTab/>}
       {tab==='clinics' && <ClinicsTab/>}
       {tab==='scandomains' && <ScanDomainsTab/>}
+      {tab==='cardorders' && <CardOrdersTab/>}
       {false&&tab==='tpa' && <TpaClinicsTab/>}
       {tab==='apiclients' && <ApiClientsTab/>}
       {tab==='recovery' && <AccountRecoveryTab/>}
@@ -1657,6 +1658,59 @@ function ScanDomainsTab() {
           </div>
         )
       })}
+    </div>
+  )
+}
+
+// Real gap found live-testing: a paid physical_card_orders row had
+// literally no screen anywhere for Medsa staff to see it, let alone
+// fulfill it - orders just sat in the database. This is that screen, and
+// the one place the two things fulfillment actually needs both show
+// together: the name to print on the front, and a scannable rendering of
+// the real QR (card_qr_token) to print on the back - see
+// create_physical_card_checkout.js for why this isn't a blank
+// pre-printed card any more.
+function CardOrdersTab() {
+  const [orders, setOrders] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [filter, setFilter] = useState('paid')
+
+  async function load() {
+    setLoading(true)
+    const { data } = await supabase.from('physical_card_orders').select('*').order('created_at',{ascending:false}).limit(100)
+    setOrders(data||[])
+    setLoading(false)
+  }
+  useEffect(() => { load() }, [])
+
+  async function markShipped(id) {
+    await supabase.from('physical_card_orders').update({ status: 'shipped', shipped_at: new Date().toISOString() }).eq('id', id)
+    load()
+  }
+
+  const filtered = filter==='all' ? orders : orders.filter(o=>o.status===filter)
+
+  return (
+    <div>
+      <div style={{display:'flex',gap:'8px',marginBottom:'16px'}}>
+        {['paid','shipped','pending_payment','all'].map(f=>(
+          <div key={f} onClick={()=>setFilter(f)} style={{flex:1,textAlign:'center',padding:'8px',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer',background:filter===f?C.green:C.card,color:filter===f?'#fff':C.text}}>{f==='paid'?'To print':f==='shipped'?'Shipped':f==='pending_payment'?'Unpaid':'All'}</div>
+        ))}
+      </div>
+      {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
+      {!loading&&filtered.length===0&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>No orders here.</div>}
+      {!loading&&filtered.map(o=>(
+        <div key={o.id} style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'14px',marginBottom:'10px',display:'flex',gap:'12px',alignItems:'center'}}>
+          {o.card_qr_token && <img src={`https://api.qrserver.com/v1/create-qr-code/?size=90x90&data=${encodeURIComponent(`https://medsa.health/emergency?t=${o.card_qr_token}`)}`} alt="Card QR" width={70} height={70} style={{flexShrink:0,borderRadius:'6px'}}/>}
+          <div style={{flex:1,minWidth:0}}>
+            <div style={{fontSize:'14px',fontWeight:700}}>{o.recipient_name}</div>
+            <div style={{fontSize:'11px',color:C.textSub}}>{o.address_line1}{o.address_line2?`, ${o.address_line2}`:''}, {o.district}, {o.region}</div>
+            {o.phone&&<div style={{fontSize:'11px',color:C.textMuted}}>{o.phone}</div>}
+            <div style={{fontSize:'10px',fontWeight:600,marginTop:'4px',color:o.status==='shipped'?C.green:o.status==='paid'?C.amber:C.textMuted}}>{o.status.toUpperCase()}{o.paid_at?` · paid ${new Date(o.paid_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}`:''}</div>
+          </div>
+          {o.status==='paid'&&<button onClick={()=>markShipped(o.id)} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer',flexShrink:0}}>Mark shipped</button>}
+        </div>
+      ))}
     </div>
   )
 }
