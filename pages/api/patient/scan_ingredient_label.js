@@ -8,16 +8,34 @@
 // label (OCR, not judgment) - every flag below is a deterministic text
 // match computed here against this patient's own allergies, active
 // medications/supplements, a verified G6PD avoidance list (Winnipeg RHA
-// / BC Children's Hospital reference guides, as supplied), and Medsa's
-// own clinic-maintained drug_reference library (same table doctors/
-// nurses fill in when prescribing - see LabelSticker in
-// ClinicOpsApp.jsx) - never an AI guess at whether something's risky.
+// / BC Children's Hospital reference guides, as supplied), and real FDA
+// drug labeling via openFDA (see below) - never an AI guess at whether
+// something's risky.
+// Real finding, live-testing: Medsa's own clinic-maintained drug_reference
+// table (same one doctors see a "DANGEROUS DRUG" badge from in
+// ClinicOpsApp.jsx's LabelSticker, where a licensed clinician reads and
+// judges it themselves) had ZERO rows actually flagged is_dangerous_drug -
+// it was seed/demo data, never backed by a real licensed source, and this
+// scanner was treating an empty, unverified list as if it were authoritative
+// safety data for a PATIENT with no clinician in the loop. Per your call
+// ("if it's not backed we shouldn't use it"), that match is removed here
+// entirely - ClinicOps's own doctor-facing badge is untouched, since a
+// licensed clinician reviewing their own clinic's entered data is a
+// different trust model than an automated patient-facing check.
+// Replaced with real FDA-approved drug labeling via openFDA
+// (api.fda.gov/drug/label.json) - free, no key required, U.S. FDA's own
+// public data, not Medsa's. Queried live per scan (nothing cached/stored),
+// capped to the first 12 ingredients and run with a short per-request
+// timeout so one slow/unreachable lookup can't hang the whole scan; a
+// miss or timeout is silently skipped, never treated as "safe" - same
+// honest-degrade posture as the disclaimer already states.
 // Same propose-don't-auto-apply pattern as every other OCR feature here -
 // this only ever returns flags for the patient to read and judge
 // themselves, never a block/allow verdict, and nothing here is written
 // to the database. A clear result means no match was found against what
-// this patient has on file, in Medsa's own text - not a guarantee of
-// safety, since none of this is real pharmacological interaction data.
+// this patient has on file plus openFDA's public label data - not a
+// guarantee of safety, since none of this is real pharmacological
+// interaction data.
 // Requires ANTHROPIC_API_KEY. Subscriber-only (Bump/Guardian) - your own
 // call, after noting this is usually a one-off a person can just do
 // themselves; the repeat/heavy use (managing several people's health,
@@ -27,6 +45,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { createClient } from '@supabase/supabase-js'
 import { isActiveSubscriber } from '../../../lib/aiScanQuota'
+import { lookupOpenFdaWarnings } from '../../../lib/openFdaLookup'
 
 export const config = { api: { bodyParser: { sizeLimit: '12mb' } } }
 
@@ -75,7 +94,7 @@ function fuzzyIncludes(a, b) {
 // judgment call, and never real drug-interaction data. Flags against
 // drugReference and activeMeds in particular are "you're already taking/
 // on file for this" overlap checks, not pharmacology.
-function buildFlags(ingredients, { allergies, g6pdActive, activeMeds, dangerousDrugs }) {
+function buildFlags(ingredients, { allergies, g6pdActive, activeMeds }) {
   const flags = []
   for (const ingredient of ingredients) {
     if (!ingredient || ingredient.trim().length < 3) continue
@@ -94,11 +113,6 @@ function buildFlags(ingredients, { allergies, g6pdActive, activeMeds, dangerousD
     for (const med of activeMeds) {
       if (med.medication_name && fuzzyIncludes(ingredient, med.medication_name)) {
         flags.push({ ingredient, matchedAgainst: 'duplicate_medication', detail: `You're already taking ${med.medication_name} - check you're not duplicating this active ingredient from another source.` })
-      }
-    }
-    for (const d of dangerousDrugs) {
-      if (d.drug_name && fuzzyIncludes(ingredient, d.drug_name)) {
-        flags.push({ ingredient, matchedAgainst: 'dangerous_drug_reference', detail: d.precautions || `Flagged in Medsa's clinic-maintained drug reference - check with a pharmacist.` })
       }
     }
   }
@@ -128,11 +142,10 @@ export default async function handler(req, res) {
     return res.status(402).json({ error: 'Ingredient scanning is a Medsa Bump/Guardian subscriber feature - subscribe from Account Settings to use it.' })
   }
 
-  const [{ data: allergies }, { data: conditions }, { data: medications }, { data: dangerousDrugs }] = await Promise.all([
+  const [{ data: allergies }, { data: conditions }, { data: medications }] = await Promise.all([
     supabase.from('allergies').select('allergen, severity').eq('patient_id', patientId),
     supabase.from('conditions').select('condition_name').eq('patient_id', patientId).eq('active', true),
     supabase.from('medications').select('medication_name, active, end_date, start_date, duration_days').eq('patient_id', patientId),
-    supabase.from('drug_reference').select('drug_name, precautions').eq('is_dangerous_drug', true),
   ])
   const hasG6pd = (conditions || []).some(c => /g6pd|favis/i.test(c.condition_name || ''))
   const activeMeds = (medications || []).filter(isMedicationActive)
@@ -174,10 +187,12 @@ export default async function handler(req, res) {
     if (!toolUse.input.readable) return res.status(422).json({ error: toolUse.input.issue || 'Could not read this label clearly - try a clearer photo.' })
 
     const ingredients = toolUse.input.ingredients || []
-    const flags = buildFlags(ingredients, { allergies: allergies || [], g6pdActive: hasG6pd, activeMeds, dangerousDrugs: dangerousDrugs || [] })
+    const personalFlags = buildFlags(ingredients, { allergies: allergies || [], g6pdActive: hasG6pd, activeMeds })
+    const openFdaFlags = await lookupOpenFdaWarnings(ingredients)
+    const flags = [...personalFlags, ...openFdaFlags]
     return res.status(200).json({
       ingredients, flags,
-      disclaimer: 'This only checks plain text matches against what\'s on this patient\'s own Medsa record - not real drug-interaction data. A clear result is not a guarantee of safety. Always check with a doctor or pharmacist if unsure.',
+      disclaimer: 'This checks plain text matches against what\'s on this patient\'s own Medsa record, plus real FDA-approved drug labeling via openFDA (api.fda.gov) - not real drug-interaction data, and openFDA only covers drugs with a U.S. FDA label, not every supplement or food ingredient. A clear result is not a guarantee of safety. Always check with a doctor or pharmacist if unsure.',
     })
   } catch (err) {
     return res.status(502).json({ error: 'Label scan unavailable right now - try again later.' })
