@@ -8657,7 +8657,7 @@ function BumpHealthScreen({ isEn, patient={}, bumpSubscriptionId, initialTab, on
   // clinical exports above, just letting the patient choose the
   // sections instead of a fixed clinical set.
   const [journalExportOpen,setJournalExportOpen]=useState(false)
-  const [journalSections,setJournalSections]=useState({ pregnancy:true, bp:true, glucose:true, kicks:true, biometry:true, recovery:true, epds:true, journal:true, birthPlan:true, documents:true })
+  const [journalSections,setJournalSections]=useState({ pregnancy:true, bp:true, glucose:true, kicks:true, biometry:true, recovery:true, epds:true, journal:true, birthPlan:true, obgynNotes:true, documents:true })
   const [exportingJournal,setExportingJournal]=useState(false)
   const [biometryLogs,setBiometryLogs]=useState([])
   const [biometryForm,setBiometryForm]=useState({ scanDate:'', efw:'' })
@@ -8668,6 +8668,12 @@ function BumpHealthScreen({ isEn, patient={}, bumpSubscriptionId, initialTab, on
   const [contractionLogs,setContractionLogs]=useState([])
   const [contractionStart,setContractionStart]=useState(null) // Date while a contraction is being timed
   const [bagChecked,setBagChecked]=useState([])
+  // Partner follow - the real gap versus Flo/Ovia found live-testing (see
+  // pages/api/patient/create_bump_partner_invite.js for the full reasoning
+  // on why the partner's own view stays deliberately narrow).
+  const [partnerLinks,setPartnerLinks]=useState([])
+  const [creatingPartnerInvite,setCreatingPartnerInvite]=useState(false)
+  const [newPartnerInvite,setNewPartnerInvite]=useState(null)
   const [drugSafetyQuery,setDrugSafetyQuery]=useState('')
   const [birthPlanForm,setBirthPlanForm]=useState({ painRelief:'', companions:'', feeding:'', specialRequests:'' })
   const [birthPlanSaving,setBirthPlanSaving]=useState(false)
@@ -8817,9 +8823,33 @@ function BumpHealthScreen({ isEn, patient={}, bumpSubscriptionId, initialTab, on
     setBagChecked(sub?.hospital_bag_checked||[])
     if (isInitial) setBirthPlanForm(sub?.birth_plan || { painRelief:'', companions:'', feeding:'', specialRequests:'' })
     if (isInitial) setWeightSetupForm({ prePregWeightKg: sub?.pre_pregnancy_weight_kg!=null?String(sub.pre_pregnancy_weight_kg):'', prePregHeightCm: sub?.pre_pregnancy_height_cm!=null?String(sub.pre_pregnancy_height_cm):'', isTwin: !!sub?.is_twin_pregnancy })
+    if (bumpSubscriptionId) {
+      const { data: links } = await supabase.from('bump_partner_links').select('*').eq('bump_subscription_id', bumpSubscriptionId).neq('status','revoked').order('created_at',{ascending:false})
+      setPartnerLinks(links||[])
+    }
     setLoading(false)
   }
   useEffect(() => { load(true) }, [bumpSubscriptionId])
+
+  async function handleCreatePartnerInvite() {
+    if (!bumpSubscriptionId || !patient?.id) return
+    setCreatingPartnerInvite(true)
+    const res = await fetch('/api/patient/create_bump_partner_invite', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ bumpSubscriptionId, patientId: patient.id }),
+    })
+    const data = await res.json()
+    setCreatingPartnerInvite(false)
+    if (data.status === 'OK') { setNewPartnerInvite(data.inviteCode); load() }
+  }
+
+  async function handleRevokePartnerLink(linkId) {
+    await fetch('/api/patient/revoke_bump_partner', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ linkId, patientId: patient?.id }),
+    })
+    load()
+  }
 
   // bc-03 (simplified, on your call) - just logs the estimated fetal
   // weight a patient's own ultrasound report already states, tracked
@@ -8896,13 +8926,31 @@ function BumpHealthScreen({ isEn, patient={}, bumpSubscriptionId, initialTab, on
         : [['Policy on file', 'None - self-pay, or bring insurance card/details at admission']],
     })
 
-    if (documents.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
-      title: 'Uploaded antenatal documents', subtitle, accentColor: PINK,
-      dateInstitution: `${documents.length} document${documents.length===1?'':'s'} on file - see Account Settings to view the actual files`,
-      details: documents.map(d=>{
+    // Real gap found live-testing: the ONE export meant to walk into L&D
+    // with had no OBGYN consultation notes at all, same gap as the
+    // handoff summary and maternal health summary (see those header
+    // comments) - the delivery team got the uploaded file list, never
+    // the OBGYN's own diagnosis/ICD-10/notes.
+    const admissionObgynEntries = [
+      ...obgynNotes.map(n=>({
+        sortKey: n.date_of_record ? new Date(n.date_of_record).getTime() : 0,
+        label: `${n.date_of_record?new Date(n.date_of_record).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''}${n.institutions?.name?` · ${n.institutions.name}`:''}`,
+        body: [n.diagnosis, n.icd10_code?`ICD-10: ${n.icd10_code}`:null, n.notes].filter(Boolean).join('\n'),
+      })),
+      ...documents.map(d=>{
         const t = BUMP_DOC_TYPES.find(t=>t.value===d.category)
-        return [t?t.label.en:d.category, d.file_name]
+        return {
+          sortKey: d.uploaded_at ? new Date(d.uploaded_at).getTime() : 0,
+          label: `${d.uploaded_at?new Date(d.uploaded_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''} · Uploaded by patient`,
+          body: `${t?t.label.en:d.category}: ${d.file_name}\n(File on account - see Account Settings to view it; not transcribed into this summary)`,
+        }
       }),
+    ].sort((a,b)=>b.sortKey-a.sortKey)
+
+    if (admissionObgynEntries.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+      title: 'OBGYN consultation notes & records', subtitle, accentColor: PINK,
+      dateInstitution: `${admissionObgynEntries.length} entr${admissionObgynEntries.length===1?'y':'ies'} - from Medsa-connected clinic visits and documents the patient uploaded herself`,
+      details: admissionObgynEntries.map(n=>[n.label, n.body]),
     })
 
     drawPdfFooter(doc, pageWidth, pageHeight)
@@ -9007,27 +9055,42 @@ function BumpHealthScreen({ isEn, patient={}, bumpSubscriptionId, initialTab, on
     })
 
     // The one piece this ledger was missing: the doctor's own OBGYN
-    // consultation notes (ClinicOpsApp.jsx's note_template='obgyn'),
+    // consultation notes (ClinicOpsApp.jsx's note_template='obgyn') -
     // distinct from everything above, which is the patient's own logged
     // readings - without this, "continuous maternal ledger" only ever
     // covered what the patient tracked herself, never what her OBGYN
     // actually recorded at each visit.
-    if (obgynNotes.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
-      title: 'OBGYN consultation notes', subtitle, accentColor: PINK,
-      dateInstitution: `${obgynNotes.length} visit${obgynNotes.length===1?'':'s'} on file from a Medsa-connected clinic`,
-      details: obgynNotes.map(n=>[
-        `${n.date_of_record?new Date(n.date_of_record).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''}${n.institutions?.name?` · ${n.institutions.name}`:''}`,
-        [n.diagnosis, n.icd10_code?`ICD-10: ${n.icd10_code}`:null, n.notes].filter(Boolean).join('\n'),
-      ]),
-    })
-
-    if (documents.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
-      title: 'Uploaded documents', subtitle, accentColor: PINK,
-      dateInstitution: `${documents.length} document${documents.length===1?'':'s'} - see Account Settings to view the actual files`,
-      details: documents.map(d=>{
+    // Real gap found live-testing: this card only ever pulled from a
+    // Medsa-connected (ClinicOps) clinic's structured notes - a patient
+    // seeing an OBGYN outside that network had the exact same kind of
+    // visit (scan, specialist report, lab result) relegated to a generic
+    // "Uploaded documents" list below with no OBGYN framing at all, as if
+    // it weren't part of her pregnancy record. Every category a patient
+    // can upload here under Bump IS an OBGYN-adjacent document (scan,
+    // specialist report, checkup, lab result - see BUMP_DOC_TYPES), so
+    // there's no real separate "uploaded documents" card to begin with -
+    // this merges both sources into one real ledger, sorted newest
+    // first, each entry labeled by where it actually came from.
+    const obgynEntries = [
+      ...obgynNotes.map(n=>({
+        date: n.date_of_record, sortKey: n.date_of_record ? new Date(n.date_of_record).getTime() : 0,
+        label: `${n.date_of_record?new Date(n.date_of_record).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''}${n.institutions?.name?` · ${n.institutions.name}`:''}`,
+        body: [n.diagnosis, n.icd10_code?`ICD-10: ${n.icd10_code}`:null, n.notes].filter(Boolean).join('\n'),
+      })),
+      ...documents.map(d=>{
         const t = BUMP_DOC_TYPES.find(t=>t.value===d.category)
-        return [t?t.label.en:d.category, d.file_name]
+        return {
+          date: d.uploaded_at, sortKey: d.uploaded_at ? new Date(d.uploaded_at).getTime() : 0,
+          label: `${d.uploaded_at?new Date(d.uploaded_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''} · Uploaded by patient`,
+          body: `${t?t.label.en:d.category}: ${d.file_name}\n(File on account - see Account Settings to view it; not transcribed into this summary)`,
+        }
       }),
+    ].sort((a,b)=>b.sortKey-a.sortKey)
+
+    if (obgynEntries.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+      title: 'OBGYN consultation notes & records', subtitle, accentColor: PINK,
+      dateInstitution: `${obgynEntries.length} entr${obgynEntries.length===1?'y':'ies'} - from Medsa-connected clinic visits and documents the patient uploaded herself`,
+      details: obgynEntries.map(n=>[n.label, n.body]),
     })
 
     drawPdfFooter(doc, pageWidth, pageHeight)
@@ -9097,13 +9160,33 @@ function BumpHealthScreen({ isEn, patient={}, bumpSubscriptionId, initialTab, on
       ],
     })
 
-    if (documents.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
-      title: 'Uploaded antenatal documents', subtitle, accentColor: PINK,
-      dateInstitution: `${documents.length} document${documents.length===1?'':'s'} on file - see Account Settings to view the actual files`,
-      details: documents.map(d=>{
+    // Real gap found live-testing: a handoff document FOR a receiving
+    // hospital had no OBGYN consultation notes in it at all - just
+    // uploaded-file names, with the actual diagnosis/ICD-10/notes a
+    // ClinicOps-connected OBGYN recorded left out entirely. Same merge
+    // as the maternal health summary export (see its header comment) -
+    // every Bump document category is OBGYN-adjacent, so this is one
+    // real card, not two disconnected ones.
+    const handoffObgynEntries = [
+      ...obgynNotes.map(n=>({
+        sortKey: n.date_of_record ? new Date(n.date_of_record).getTime() : 0,
+        label: `${n.date_of_record?new Date(n.date_of_record).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''}${n.institutions?.name?` · ${n.institutions.name}`:''}`,
+        body: [n.diagnosis, n.icd10_code?`ICD-10: ${n.icd10_code}`:null, n.notes].filter(Boolean).join('\n'),
+      })),
+      ...documents.map(d=>{
         const t = BUMP_DOC_TYPES.find(t=>t.value===d.category)
-        return [t?t.label.en:d.category, d.file_name]
+        return {
+          sortKey: d.uploaded_at ? new Date(d.uploaded_at).getTime() : 0,
+          label: `${d.uploaded_at?new Date(d.uploaded_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''} · Uploaded by patient`,
+          body: `${t?t.label.en:d.category}: ${d.file_name}\n(File on account - see Account Settings to view it; not transcribed into this summary)`,
+        }
       }),
+    ].sort((a,b)=>b.sortKey-a.sortKey)
+
+    if (handoffObgynEntries.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+      title: 'OBGYN consultation notes & records', subtitle, accentColor: PINK,
+      dateInstitution: `${handoffObgynEntries.length} entr${handoffObgynEntries.length===1?'y':'ies'} - from Medsa-connected clinic visits and documents the patient uploaded herself`,
+      details: handoffObgynEntries.map(n=>[n.label, n.body]),
     })
 
     drawPdfFooter(doc, pageWidth, pageHeight)
@@ -9201,6 +9284,20 @@ function BumpHealthScreen({ isEn, patient={}, bumpSubscriptionId, initialTab, on
         ...(birthPlanForm.feeding?.trim() ? [['Feeding intentions', birthPlanForm.feeding]] : []),
         ...(birthPlanForm.specialRequests?.trim() ? [['Other special requests', birthPlanForm.specialRequests]] : []),
       ],
+    })
+
+    // Real gap found live-testing: the patient could choose to include
+    // "Uploaded documents" but had no way to include her own OBGYN's
+    // consultation notes in her own keepsake journal - the one export
+    // that's actually hers to shape was missing the one toggle she'd
+    // most want for a doctor-recorded milestone.
+    if (s.obgynNotes && obgynNotes.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+      title: 'OBGYN consultation notes', subtitle, accentColor: PINK,
+      dateInstitution: `${obgynNotes.length} visit${obgynNotes.length===1?'':'s'} on file from a Medsa-connected clinic`,
+      details: obgynNotes.map(n=>[
+        `${n.date_of_record?new Date(n.date_of_record).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''}${n.institutions?.name?` · ${n.institutions.name}`:''}`,
+        [n.diagnosis, n.icd10_code?`ICD-10: ${n.icd10_code}`:null, n.notes].filter(Boolean).join('\n'),
+      ]),
     })
 
     if (s.documents && documents.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
@@ -9372,6 +9469,7 @@ function BumpHealthScreen({ isEn, patient={}, bumpSubscriptionId, initialTab, on
             {key:'epds',en:'Mental health check-ins',zh:'情緒健康檢視'},
             {key:'journal',en:'Mood & symptom journal entries',zh:'情緒及症狀日記'},
             {key:'birthPlan',en:'Birth plan',zh:'分娩計劃'},
+            {key:'obgynNotes',en:"OBGYN consultation notes",zh:'婦產科醫生會診記錄'},
             {key:'documents',en:'Uploaded documents (list only)',zh:'已上傳文件(僅列表)'},
           ].map(opt=>(
             <div key={opt.key} onClick={()=>setJournalSections(prev=>({...prev,[opt.key]:!prev[opt.key]}))} style={{display:'flex',gap:'10px',alignItems:'center',padding:'7px 0',cursor:'pointer'}}>
@@ -9913,6 +10011,27 @@ function BumpHealthScreen({ isEn, patient={}, bumpSubscriptionId, initialTab, on
       </>}
 
       {bumpTab==='tools'&&<>
+      <SecLabel>{isEn?'Invite your partner to follow along':'邀請伴侶一起追蹤'}</SecLabel>
+      <Card style={{padding:'14px 16px',marginBottom:'16px'}}>
+        <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px',lineHeight:1.5}}>{isEn?"They'll only see the due-date countdown and how far along you are - never your BP/glucose logs, OBGYN notes, or uploaded documents.":'對方只能看到預產期倒數及目前孕週,不會看到您的血壓/血糖記錄、婦產科筆記或已上傳文件。'}</div>
+        {partnerLinks.length===0&&!newPartnerInvite&&<div style={{fontSize:'12px',color:C.textMuted,textAlign:'center',padding:'6px 0 10px'}}>{isEn?'No one following yet.':'暫無人追蹤。'}</div>}
+        {partnerLinks.map(l=>(
+          <div key={l.id} style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'8px 0',borderBottom:`0.5px solid ${C.border}`,fontSize:'12.5px'}}>
+            <div>
+              <div>{l.status==='active'?(l.partner_name||(isEn?'Partner':'伴侶')):(isEn?'Invite pending':'邀請待接受')}</div>
+              {l.status==='pending'&&<div style={{fontSize:'11px',color:C.textMuted}}>{isEn?'Code: ':'代碼: '}{l.invite_code}</div>}
+            </div>
+            <span onClick={()=>handleRevokePartnerLink(l.id)} style={{color:C.red,cursor:'pointer',fontSize:'12px'}}>{isEn?'Remove':'移除'}</span>
+          </div>
+        ))}
+        {newPartnerInvite&&<div style={{marginTop:'10px',background:C.beige,borderRadius:'8px',padding:'12px',fontSize:'13px',textAlign:'center'}}>
+          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>{isEn?'Share this code with your partner':'請把此代碼分享給您的伴侶'}</div>
+          <div style={{fontSize:'18px',fontWeight:700,letterSpacing:'2px'}}>{newPartnerInvite}</div>
+          <div style={{fontSize:'11px',color:C.textMuted,marginTop:'4px'}}>{isEn?'They enter it at medsa.health/bump-partner':'對方可於 medsa.health/bump-partner 輸入此代碼'}</div>
+        </div>}
+        <Btn variant="primary" style={{width:'100%',marginTop:'12px'}} disabled={creatingPartnerInvite} onClick={handleCreatePartnerInvite}>{creatingPartnerInvite?(isEn?'Creating…':'建立中…'):(isEn?'+ New invite code':'+ 建立新邀請代碼')}</Btn>
+      </Card>
+
       <SecLabel>{isEn?'Medication & supplement safety check':'藥物及保健品安全查詢'}</SecLabel>
       <Card style={{padding:'14px 16px',marginBottom:'16px'}}>
         <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px',lineHeight:1.5}}>{isEn?"Reference data only, not a safety verdict - always confirm with your own doctor or pharmacist before starting or stopping anything. A name not found here hasn't been checked, not confirmed safe.":'僅供參考,並非安全判斷 - 開始或停止使用任何藥物/保健品前,請務必先諮詢您的醫生或藥劑師。如查詢不到結果,代表尚未收錄,並非代表安全。'}</div>
