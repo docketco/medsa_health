@@ -1,30 +1,42 @@
 // pages/api/medical_scan/send_institutional_otp.js
 // ─────────────────────────────────────────────────────────────────────────────
-// EMT/ambulance path - per your call (option a). There's no public licensed
-// register for ambulance/EMT staff the way doctors (MCHK) and nurses (NCHK)
-// have one, so this can't be a credential check the way the professional
-// path is. What it checks instead: can this person receive a code at a real
-// institutional address right now - @fd.gov.hk (Fire Services Department,
-// who run HK's ambulance service) or @ha.org.hk (Hospital Authority, for
-// in-hospital emergency staff). Same honest limit as e-PC's own domain
-// check: a soft pattern match, not real verification that the person is who
-// they claim - there's no authority to confirm that against. Never blocks
-// on an unrecognized domain outright (a warning, not a hard stop) since
-// there's no authoritative list of every real institutional domain either -
-// same "can't be real verification, catches the common mistake" posture.
+// Contract-based institution onboarding for the medical scanner, per your
+// call: hospitals and other institutions that can't/won't run ClinicOps
+// still need a door in for their own staff, without Medsa individually
+// verifying every person's government credential (no public register for
+// EMT/ambulance staff the way doctors/nurses have one, and you don't want
+// to build/maintain per-institution staff rosters right now either).
+// The real gate used to be a hardcoded 2-domain list (@fd.gov.hk, @ha.org.hk)
+// that only ever WARNED on an unrecognized domain - it never actually
+// blocked one, so any email on the internet could get a scan session.
+// Real security gap, found live-testing - now a real HARD gate:
+// contracted_scan_domains is the actual contract record (which institution,
+// who at Medsa verified the signed contract, when it expires) and only a
+// domain listed there, active and not expired, can request a code at all.
+// Onboarding a whole institution's staff is then just one row - no account
+// to create per person, and offboarding is automatic the moment that
+// person's institutional email stops working, which Medsa never has to
+// manage. The institution's contract is what's actually vouching for
+// "anyone emailing from this domain is really their staff" - same posture
+// as e-PC for doctors/nurses, just a different authority behind it.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
-const KNOWN_INSTITUTIONAL_DOMAINS = ['fd.gov.hk', 'ha.org.hk']
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
   const email = (req.body?.email || '').trim().toLowerCase()
   if (!email || !email.includes('@')) return res.status(400).json({ status: 'ERROR', message: 'Enter a real email address.' })
   const domain = email.split('@')[1]
-  const knownDomain = KNOWN_INSTITUTIONAL_DOMAINS.some(d => domain === d || domain.endsWith(`.${d}`))
+
+  const { data: contracts } = await supabase.from('contracted_scan_domains').select('domain, contract_expiry_date').eq('active', true)
+  const today = new Date().toISOString().slice(0,10)
+  const matched = (contracts||[]).find(c => (domain === c.domain || domain.endsWith(`.${c.domain}`)) && (!c.contract_expiry_date || c.contract_expiry_date >= today))
+  if (!matched) {
+    return res.status(403).json({ status: 'ERROR', message: "This email domain isn't on a contracted institution's list yet. Ask your institution to contact Medsa to get set up for medical-scan access." })
+  }
 
   const code = Math.floor(100000 + Math.random() * 900000).toString()
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
@@ -35,5 +47,5 @@ export default async function handler(req, res) {
   // every other OTP in this app (patient signup, clinic device trust,
   // Share's clinic verification). devOnlyCode is never sent in a response
   // once a real provider exists - see lib/email.js for that switch.
-  return res.status(200).json({ status: 'SENT', devOnlyCode: code, knownDomain, domainWarning: knownDomain ? null : "This doesn't look like a recognized institutional domain (e.g. fd.gov.hk, ha.org.hk) - double check it's your real work email." })
+  return res.status(200).json({ status: 'SENT', devOnlyCode: code })
 }
