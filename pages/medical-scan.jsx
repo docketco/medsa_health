@@ -15,11 +15,17 @@ const STORAGE_KEY = 'medsa_medical_scan_professional_session'
 //   (staff_credentials, real e-PC on file, hashed-password login via the
 //   verify_staff_password RPC) - no second account to create, no new
 //   verification mechanism, since one credentialed real one already exists.
-// - Emergency responder (EMT/ambulance, hospital emergency staff): no public
-//   licensed register exists for this the way doctors/nurses have one, so
-//   this is a lighter, one-time check instead - an OTP to a real
-//   institutional email (@fd.gov.hk, @ha.org.hk), good for this session only,
-//   not a standing account.
+// - Contracted institution staff (EMT/ambulance, hospital emergency staff,
+//   or any institution that's signed a direct Medsa scan-access contract -
+//   for hospitals and others who can't/won't run ClinicOps): no public
+//   licensed register exists for most of these the way doctors/nurses have
+//   one, so this is a lighter, one-time check instead - an OTP to a real
+//   institutional email, good for this session only, not a standing
+//   account. The institution's signed contract is what's actually vouching
+//   for "anyone emailing from this domain is really their staff" - see
+//   contracted_scan_domains and send_institutional_otp.js for the real
+//   gate. Onboarding a whole institution's staff is one admin action
+//   (adding their domain) with nothing further to maintain per person.
 // Once verified either way, this shows the SAME deeper, unredacted data a
 // verified professional needs (DOB, medsa_id included - unlike the public
 // card, which strips both). /emergency itself is not yet retired - this is
@@ -151,7 +157,6 @@ export default function MedicalScanPage() {
   const [email, setEmail] = useState('')
   const [emailSent, setEmailSent] = useState(false)
   const [sendingEmail, setSendingEmail] = useState(false)
-  const [emailWarning, setEmailWarning] = useState(null)
   const [emailDevCode, setEmailDevCode] = useState(null)
   const [otpCode, setOtpCode] = useState('')
   const [verifyingOtp, setVerifyingOtp] = useState(false)
@@ -166,7 +171,7 @@ export default function MedicalScanPage() {
     const data = await res.json()
     setSendingEmail(false)
     if (data.status !== 'SENT') { setOtpError(data.message || 'Could not send a code.'); return }
-    setEmailWarning(data.domainWarning); setEmailDevCode(data.devOnlyCode); setEmailSent(true)
+    setEmailDevCode(data.devOnlyCode); setEmailSent(true)
   }
 
   async function handleVerifyEmailOtp() {
@@ -217,8 +222,8 @@ export default function MedicalScanPage() {
               <div style={{ fontSize: '12px', color: C.textSub }}>Sign in with your existing Medsa staff credentials (real e-PC on file)</div>
             </div>
             <div onClick={() => setMethod('responder')} style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px', cursor: 'pointer' }}>
-              <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '4px' }}>I'm an emergency responder</div>
-              <div style={{ fontSize: '12px', color: C.textSub }}>Ambulance/hospital emergency staff - verify with your institutional email</div>
+              <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '4px' }}>I'm staff at a contracted institution</div>
+              <div style={{ fontSize: '12px', color: C.textSub }}>Ambulance/hospital emergency staff, or staff at any institution that's signed a Medsa scan-access contract - verify with your institutional email</div>
             </div>
           </div>
         )}
@@ -262,13 +267,13 @@ export default function MedicalScanPage() {
             {!emailSent ? (
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Your institutional email</div>
+                <div style={{ fontSize: '11px', color: C.textMuted, marginBottom: '8px' }}>Only email domains Medsa has a signed scan-access contract with can get a code - if yours doesn't work, ask your institution to contact Medsa.</div>
                 <input value={email} onChange={e => setEmail(e.target.value)} placeholder="you@fd.gov.hk" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
                 {otpError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{otpError}</div>}
                 <button onClick={handleSendEmailOtp} disabled={sendingEmail || !email.trim()} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{sendingEmail ? 'Sending…' : 'Send code'}</button>
               </>
             ) : (
               <>
-                {emailWarning && <div style={{ fontSize: '12px', color: C.amber || '#b8720a', marginBottom: '8px' }}>{emailWarning}</div>}
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Enter the code sent to {email}</div>
                 {emailDevCode && <div style={{ fontSize: '12px', color: C.textMuted, marginBottom: '8px' }}>No live email provider connected yet - your code is: <b>{emailDevCode}</b></div>}
                 <input value={otpCode} onChange={e => { setOtpCode(e.target.value); setOtpError(null) }} placeholder="6-digit code" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />

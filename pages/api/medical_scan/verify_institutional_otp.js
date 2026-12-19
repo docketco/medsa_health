@@ -1,4 +1,8 @@
 // pages/api/medical_scan/verify_institutional_otp.js
+// Re-checks the sending domain is still contracted and unexpired at verify
+// time too, not just when the code was sent (belt-and-braces: a contract
+// could be revoked in the few minutes between send and verify) - see
+// send_institutional_otp.js for the real gate this backs up.
 import { createClient } from '@supabase/supabase-js'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
@@ -9,6 +13,12 @@ export default async function handler(req, res) {
   const email = (req.body?.email || '').trim().toLowerCase()
   const code = (req.body?.code || '').trim()
   if (!email || !code) return res.status(400).json({ status: 'ERROR', message: 'Missing email or code.' })
+
+  const domain = email.split('@')[1] || ''
+  const { data: contracts } = await supabase.from('contracted_scan_domains').select('domain, contract_expiry_date').eq('active', true)
+  const today = new Date().toISOString().slice(0,10)
+  const stillContracted = (contracts||[]).some(c => (domain === c.domain || domain.endsWith(`.${c.domain}`)) && (!c.contract_expiry_date || c.contract_expiry_date >= today))
+  if (!stillContracted) return res.status(403).json({ status: 'ERROR', message: 'This domain is no longer contracted for scan access.' })
 
   const { data: otp } = await supabase.from('medical_scan_email_otps').select('*')
     .eq('email', email).eq('code', code).is('verified_at', null)

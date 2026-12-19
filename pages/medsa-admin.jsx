@@ -65,7 +65,7 @@ export default function MedsaAdminPage() {
             neither is core to the insurer/agent/patient bridge this app
             is now scoped to. ConfinementHelpersTab and VerifiedProsTab
             left defined/untouched below (frozen, not deleted). */}
-        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
+        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
           <div key={k} onClick={()=>setTab(k)} style={{position:'relative',flex:1,minWidth:70,padding:'10px',borderRadius:'8px',textAlign:'center',fontSize:'13px',fontWeight:600,cursor:'pointer',background:tab===k?C.green:C.card,color:tab===k?'#fff':C.text,display:'flex',flexDirection:'column',alignItems:'center',gap:'4px'}}>
             {k==='agentverification'&&pendingAgentCount>0&&<span style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{pendingAgentCount}</span>}
             <Icon name={ic} size={18}/>
@@ -84,6 +84,7 @@ export default function MedsaAdminPage() {
       {tab==='agentverification' && <AgentVerificationTab/>}
       {false&&tab==='underwriting' && <UnderwritingQueueTab/>}
       {tab==='clinics' && <ClinicsTab/>}
+      {tab==='scandomains' && <ScanDomainsTab/>}
       {false&&tab==='tpa' && <TpaClinicsTab/>}
       {tab==='apiclients' && <ApiClientsTab/>}
       {tab==='recovery' && <AccountRecoveryTab/>}
@@ -1561,6 +1562,101 @@ function CompanyPlansManager({ company, onBack }) {
         </div>
       ))}
       </>}
+    </div>
+  )
+}
+
+// Contract-based institution onboarding for /medical-scan (the OTP-to-
+// institutional-email path), per your call: a hospital or other
+// institution that can't/won't run ClinicOps still needs its own staff
+// able to use the scanner, without onboarding or verifying each person
+// individually. This is the actual contract record - domain, which
+// institution, who at Medsa verified the signed contract, when it
+// expires - and it's the ONLY thing send_institutional_otp.js will issue
+// a code to. Deactivating here (or letting the contract expire) is the
+// whole offboarding story for the institution as a whole; an individual
+// leaving just stops being able to send from that domain, which Medsa
+// never has to manage. fd.gov.hk/ha.org.hk are pre-seeded as the two
+// government services already trusted before this existed.
+function ScanDomainsTab() {
+  const [domains, setDomains] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [form, setForm] = useState({ domain:'', institutionName:'', verifiedBy:'', expiryDate:'' })
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
+
+  async function load() {
+    setLoading(true)
+    const { data } = await supabase.from('contracted_scan_domains').select('*').order('created_at',{ascending:false})
+    setDomains(data||[])
+    setLoading(false)
+  }
+  useEffect(() => { load() }, [])
+
+  async function handleAdd() {
+    const domain = form.domain.trim().toLowerCase().replace(/^@/,'')
+    if (!domain || !form.institutionName.trim() || !form.verifiedBy.trim()) {
+      setError('Domain, institution name, and who verified the contract are all required.')
+      return
+    }
+    setSaving(true)
+    setError(null)
+    const { error: insErr } = await supabase.from('contracted_scan_domains').insert({
+      domain, institution_name: form.institutionName.trim(), contract_verified_by: form.verifiedBy.trim(),
+      contract_expiry_date: form.expiryDate || null, active: true,
+    })
+    setSaving(false)
+    if (insErr) { setError(insErr.message); return }
+    setForm({ domain:'', institutionName:'', verifiedBy:'', expiryDate:'' })
+    load()
+  }
+
+  async function toggleActive(d) {
+    await supabase.from('contracted_scan_domains').update({ active: !d.active }).eq('id', d.id)
+    load()
+  }
+
+  function daysUntil(dateStr) {
+    if (!dateStr) return null
+    return Math.ceil((new Date(dateStr) - new Date()) / (1000*60*60*24))
+  }
+
+  return (
+    <div>
+      <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
+        Add a domain only once the institution has actually signed a scan-access contract - anyone emailing from it immediately gets medical-scan access, no further onboarding per person. This is the real gate behind /medical-scan's "I'm staff at a contracted institution" path.
+      </div>
+      <div style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'14px',marginBottom:'20px'}}>
+        <div style={{fontSize:'13px',fontWeight:600,marginBottom:'10px'}}>Add a contracted domain</div>
+        <input value={form.domain} onChange={e=>setForm({...form,domain:e.target.value})} placeholder="institution.org.hk" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
+        <input value={form.institutionName} onChange={e=>setForm({...form,institutionName:e.target.value})} placeholder="Institution name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
+        <input value={form.verifiedBy} onChange={e=>setForm({...form,verifiedBy:e.target.value})} placeholder="Your name (who verified the signed contract)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
+        <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Contract expiry (optional)</div>
+        <input value={form.expiryDate} onChange={e=>setForm({...form,expiryDate:e.target.value})} type="date" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'10px'}}/>
+        {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px'}}>{error}</div>}
+        <button onClick={handleAdd} disabled={saving} style={{width:'100%',padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontWeight:600,fontSize:'13px',cursor:'pointer'}}>{saving?'Adding…':'Add domain'}</button>
+      </div>
+
+      {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
+      {!loading&&domains.map(d=>{
+        const expiresIn = daysUntil(d.contract_expiry_date)
+        const expired = expiresIn !== null && expiresIn < 0
+        return (
+          <div key={d.id} style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px 14px',marginBottom:'8px'}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}}>
+              <div>
+                <div style={{fontSize:'13px',fontWeight:600}}>@{d.domain}</div>
+                <div style={{fontSize:'12px',color:C.textSub}}>{d.institution_name}</div>
+                <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Verified by {d.contract_verified_by} on {new Date(d.contract_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}{d.contract_expiry_date?` · expires ${new Date(d.contract_expiry_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}`:' · no expiry'}</div>
+              </div>
+              <span style={{fontSize:'10px',fontWeight:600,padding:'3px 9px',borderRadius:'20px',background:(!d.active||expired)?C.redLight:C.greenLight,color:(!d.active||expired)?C.red:C.green,whiteSpace:'nowrap'}}>
+                {!d.active?'Deactivated':expired?'Expired':'Active'}
+              </span>
+            </div>
+            <button onClick={()=>toggleActive(d)} style={{marginTop:'10px',width:'100%',padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{d.active?'Deactivate':'Reactivate'}</button>
+          </div>
+        )
+      })}
     </div>
   )
 }
