@@ -36,9 +36,20 @@ export default async function handler(req, res) {
     // always collects more than a name. Optional, only used when there's
     // no real patientId to read these from instead.
     manualPatientPhone, manualPatientEmail, manualPatientHkid, manualPatientDob,
+    // Financial Needs Analysis, per your call - a real documented step
+    // ("if there's an official form it would be more useful" than a
+    // reminder), the agent's own professional responsibility: why THIS
+    // coverage fits THIS client's actual situation, not just whichever
+    // plan paid the best commission. Required server-side, same as the
+    // health declaration above - never trusted as "the UI already made
+    // them fill it in."
+    fnaIncomeBracket, fnaDependentsSupported, fnaExistingCoverage, fnaFinancialGoals, fnaNotes,
   } = req.body || {}
 
   if (!agentId) return res.status(400).json({ status: 'ERROR', message: 'agentId is required.' })
+  if (!fnaIncomeBracket || fnaDependentsSupported == null || !fnaExistingCoverage?.trim() || !fnaFinancialGoals?.trim()) {
+    return res.status(400).json({ status: 'ERROR', message: 'Complete the Financial Needs Analysis (income bracket, dependents, existing coverage, and goals) before submitting.' })
+  }
   if (!Array.isArray(lineItems) || lineItems.length === 0) {
     return res.status(400).json({ status: 'ERROR', message: 'Add at least one real plan first - from your basket or by searching.' })
   }
@@ -119,6 +130,9 @@ export default async function handler(req, res) {
         manual_patient_email: patientId ? null : (manualPatientEmail || null),
         manual_patient_hkid: patientId ? null : (manualPatientHkid || null),
         manual_patient_dob: patientId ? null : (manualPatientDob || null),
+        fna_income_bracket: fnaIncomeBracket, fna_dependents_supported: fnaDependentsSupported,
+        fna_existing_coverage: fnaExistingCoverage.trim(), fna_financial_goals: fnaFinancialGoals.trim(),
+        fna_notes: fnaNotes?.trim() || null, fna_completed_at: new Date().toISOString(),
       }).select().maybeSingle()
       if (pErr) throw pErr
       createdPolicyIds.push(pol.id)

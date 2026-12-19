@@ -529,41 +529,11 @@ function PoliciesScreen({ agent, policies, onNewPolicy, onReload }) {
   const [confirmingCancelId,setConfirmingCancelId]=useState(null)
   const [pushingId,setPushingId]=useState(null)
   const [pushNotice,setPushNotice]=useState(null)
-  const [receiptFiles,setReceiptFiles]=useState({})
-  const [confirmingPaymentId,setConfirmingPaymentId]=useState(null)
-  const [paymentNotice,setPaymentNotice]=useState(null)
   const displayed = filter==='all' ? policies : policies.filter(p=>p.status===filter)
 
   async function viewDiscountProof(path) {
     const { data } = await supabase.storage.from('policy-contracts').createSignedUrl(path, 300)
     if (data?.signedUrl) window.open(data.signedUrl, '_blank')
-  }
-
-  // The real third step, per your call: the agent delivers the approval
-  // and collects the premium, so THEY mark it paid - never automatic the
-  // moment the underwriter approves. A receipt upload is optional (not
-  // every real collection method produces one on the spot) but kept on
-  // file alongside the policy's other documents when given.
-  async function handleConfirmPayment(p) {
-    setConfirmingPaymentId(p.id); setPaymentNotice(null)
-    try {
-      const file = receiptFiles[p.id]
-      if (file) {
-        const path = `agent-policies/${p.id}/payment-receipt-${Date.now()}-${file.name}`
-        const { error: upErr } = await supabase.storage.from('policy-contracts').upload(path, file)
-        if (!upErr) await supabase.from('agent_policy_documents').insert({ policy_id: p.id, file_path: path, file_name: file.name })
-      }
-      const res = await fetch('/api/agent/confirm_payment', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ policyId: p.id, agentId: agent.id }),
-      })
-      const data = await res.json()
-      if (res.ok) { setReceiptFiles(f=>({...f,[p.id]:null})); onReload?.() }
-      else setPaymentNotice({ id: p.id, text: data.message || 'Could not confirm payment.' })
-    } catch {
-      setPaymentNotice({ id: p.id, text: 'Could not reach Medsa - try again.' })
-    }
-    setConfirmingPaymentId(null)
   }
 
   // Write-back half of policy issuance - mirrors InsuranceAdminClaimsLog's
@@ -698,17 +668,16 @@ function PoliciesScreen({ agent, policies, onNewPolicy, onReload }) {
               {(p.underwriter_status==='pending')&&<div style={{marginTop:'10px'}}>
                 <div style={{fontSize:'11px',color:C.blue,fontWeight:600}}>{p.underwriter_submitted_at?`Submitted ${new Date(p.underwriter_submitted_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})} - `:''}Awaiting underwriter approval</div>
               </div>}
-              {/* Approved, but not active yet - real life: you (the agent)
-                  deliver this news and arrange payment with the client
-                  directly, the insurer isn't involved at this stage.
-                  Confirm it here once the premium is actually in hand -
-                  a receipt/proof of payment is optional but kept on file
-                  alongside the policy's other documents when attached. */}
+              {/* Approved, but not active yet. REMOVED per your call: the
+                  agent used to mark this paid themselves - the one person
+                  who both delivers the news AND would be confirming their
+                  own commission-earning event is a real conflict of
+                  interest. The insurer's own back-office now confirms
+                  premium receipt (see insurer-portal's Policies tab,
+                  mark_premium_received.js) - that's the only place status
+                  ever becomes 'active'. This is read-only status here. */}
               {p.underwriter_status==='approved'&&p.status!=='active'&&<div style={{marginTop:'10px',background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'8px',padding:'10px 12px'}}>
-                <div style={{fontSize:'11px',fontWeight:600,color:C.amber,marginBottom:'6px'}}>Approved - awaiting payment from client</div>
-                <input type="file" onChange={e=>setReceiptFiles(f=>({...f,[p.id]:e.target.files[0]||null}))} style={{fontSize:'10px',marginBottom:'8px',display:'block'}}/>
-                <Btn style={{fontSize:'11px',padding:'6px 10px',width:'100%'}} disabled={confirmingPaymentId===p.id} onClick={()=>handleConfirmPayment(p)}>{confirmingPaymentId===p.id?'Confirming…':'✓ Mark payment received'}</Btn>
-                {paymentNotice?.id===p.id&&<div style={{fontSize:'11px',color:C.red,marginTop:'6px'}}>{paymentNotice.text}</div>}
+                <div style={{fontSize:'11px',fontWeight:600,color:C.amber}}>Approved - awaiting the insurer to confirm premium received. You'll see this flip to Active once they do - no action needed from you.</div>
               </div>}
             </Card>
           )
@@ -782,6 +751,18 @@ function NewPolicyScreen({ agent, prefillInquiry, onBack, onSaved }) {
   }, [manualEntryMode, manualFirstName, manualLastName])
   const [patientAge,setPatientAge]=useState(null)
   const [patientDetails,setPatientDetails]=useState(null) // {date_of_birth, phone, email, hkid} - what an agent actually needs to see to work the case
+  // Financial Needs Analysis - a real documented step, per your call ("if
+  // there's an official form it would be more useful" than just a
+  // reminder). This is the agent's own professional responsibility, not
+  // Medsa's: a record of why THIS coverage was recommended for THIS
+  // client's actual situation, not just whatever plan paid the best
+  // commission. Required before moving past the Patient step - see
+  // canAdvanceStep below.
+  const [fnaIncomeBracket,setFnaIncomeBracket]=useState('')
+  const [fnaDependentsSupported,setFnaDependentsSupported]=useState('')
+  const [fnaExistingCoverage,setFnaExistingCoverage]=useState('')
+  const [fnaFinancialGoals,setFnaFinancialGoals]=useState('')
+  const [fnaNotes,setFnaNotes]=useState('')
   const [insurers,setInsurers]=useState([])
   const [policyNumber,setPolicyNumber]=useState('')
   // Stored the way you'd keep a copy of a signed contract on file - for
@@ -1139,6 +1120,8 @@ function NewPolicyScreen({ agent, prefillInquiry, onBack, onSaved }) {
           manualPatientEmail: !foundPatient?.id ? (manualEmail.trim()||null) : null,
           manualPatientHkid: !foundPatient?.id ? (manualHkid.trim()||null) : null,
           manualPatientDob: !foundPatient?.id ? (manualDob||null) : null,
+          fnaIncomeBracket, fnaDependentsSupported: fnaDependentsSupported===''?null:Number(fnaDependentsSupported),
+          fnaExistingCoverage: fnaExistingCoverage.trim(), fnaFinancialGoals: fnaFinancialGoals.trim(), fnaNotes: fnaNotes.trim()||null,
         }),
       })
       const data = await res.json()
@@ -1176,7 +1159,8 @@ function NewPolicyScreen({ agent, prefillInquiry, onBack, onSaved }) {
   }
 
   function canAdvanceStep(s) {
-    if (s===1) return manualEntryMode ? !!(manualFirstName.trim() && manualLastName.trim()) : !!foundPatient
+    if (s===1) return (manualEntryMode ? !!(manualFirstName.trim() && manualLastName.trim()) : !!foundPatient)
+      && !!fnaIncomeBracket && fnaDependentsSupported!=='' && !!fnaExistingCoverage.trim() && !!fnaFinancialGoals.trim()
     if (s===2) return lineItems.length>0
     // Real bug found this round: this used to read `status!=='active' ||
     // healthDeclarationAck` - a leftover from when status was a picker.
@@ -1258,6 +1242,22 @@ function NewPolicyScreen({ agent, prefillInquiry, onBack, onSaved }) {
           <input value={manualDob} onChange={e=>setManualDob(e.target.value)} placeholder="Date of birth" type="date" max={new Date().toISOString().slice(0,10)} style={{border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box'}}/>
         </div>
       </>}
+
+      <SecLabel>Financial Needs Analysis</SecLabel>
+      <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px',lineHeight:1.6}}>Document why this client actually needs this coverage, before picking a plan - your own professional record, not Medsa's. Required to continue.</div>
+      <select value={fnaIncomeBracket} onChange={e=>setFnaIncomeBracket(e.target.value)} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}>
+        <option value="">Monthly household income bracket</option>
+        <option value="under_15k">Under HK$15,000</option>
+        <option value="15k_30k">HK$15,000 - 30,000</option>
+        <option value="30k_60k">HK$30,000 - 60,000</option>
+        <option value="60k_100k">HK$60,000 - 100,000</option>
+        <option value="over_100k">Over HK$100,000</option>
+        <option value="declined">Client declined to disclose</option>
+      </select>
+      <input value={fnaDependentsSupported} onChange={e=>setFnaDependentsSupported(e.target.value)} type="number" min="0" placeholder="Number of dependents this client financially supports" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}/>
+      <textarea value={fnaExistingCoverage} onChange={e=>setFnaExistingCoverage(e.target.value)} placeholder="Existing insurance coverage on file (what they already have, or 'none')" rows={2} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box',fontFamily:'inherit',resize:'vertical'}}/>
+      <textarea value={fnaFinancialGoals} onChange={e=>setFnaFinancialGoals(e.target.value)} placeholder="Client's stated goals (e.g. retirement, children's education, income protection)" rows={2} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box',fontFamily:'inherit',resize:'vertical'}}/>
+      <textarea value={fnaNotes} onChange={e=>setFnaNotes(e.target.value)} placeholder="Why this recommendation fits the gap above (your own reasoning, for the record)" rows={2} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'16px',boxSizing:'border-box',fontFamily:'inherit',resize:'vertical'}}/>
       </>)}
 
       {step===2 && (<>
@@ -1614,7 +1614,8 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
   const stage = !policy ? null
     : policy.status==='active' || policy.status==='lapsed' ? 'prep'
     : policy.status==='renewal_in_progress' && !policy.contract_ready_at ? 'checklist'
-    : policy.status==='renewal_in_progress' && policy.contract_ready_at ? 'awaiting_signature'
+    : policy.status==='renewal_in_progress' && policy.contract_ready_at && !policy.renewal_terms_confirmed_at ? 'awaiting_signature'
+    : policy.status==='renewal_in_progress' && policy.renewal_terms_confirmed_at ? 'awaiting_insurer'
     : 'prep'
 
   const checklist = policy?.renewal_checklist || {}
@@ -1685,19 +1686,22 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
     }
   }
 
-  async function handleConfirmRenewal() {
+  async function handleSaveTerms() {
+    // This used to flip status to 'active' directly - an agent confirming
+    // their own commission-earning renewal was the same conflict of
+    // interest as the old confirm_payment.js. Now this just locks in the
+    // proposed terms and hands off to the insurer's own back-office
+    // (pages/api/insurer/confirm_renewal.js) - the only place a renewal
+    // actually goes active again.
     setSaving(true)
     setError(null)
     const { error: updErr } = await supabase.from('agent_policies').update({
       renewal_date: newDate,
       premium: parseFloat(newPremium) || policy.premium,
-      status: 'active',
-      patient_requested_renewal_at: null,
-      contract_ready_at: null,
-      patient_signed_at: null,
+      renewal_terms_confirmed_at: new Date().toISOString(),
     }).eq('id', policy.id)
     setSaving(false)
-    if (updErr) { setError(`Could not confirm renewal: ${updErr.message}`); return }
+    if (updErr) { setError(`Could not save: ${updErr.message}`); return }
     onRenewed()
   }
 
@@ -1707,7 +1711,8 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
         <div style={{fontSize:'16px',fontWeight:700,marginBottom:'4px'}}>
           {stage==='prep'&&'Start renewal'}
           {stage==='checklist'&&'Upload contract for signature'}
-          {stage==='awaiting_signature'&&'Confirm renewal'}
+          {stage==='awaiting_signature'&&'Send renewal terms'}
+          {stage==='awaiting_insurer'&&'Awaiting insurer confirmation'}
         </div>
         <div style={{fontSize:'13px',color:C.textSub,marginBottom:'18px'}}>{policy.patient_name} - {policy.plan_name}</div>
         {policy.patient_requested_renewal_at&&<div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px 12px',marginBottom:'16px',fontSize:'12px',color:C.green}}>Patient requested this renewal on {new Date(policy.patient_requested_renewal_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}</div>}
@@ -1758,12 +1763,20 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
           <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>New renewal date</div>
           <input value={newDate} onChange={e=>setNewDate(e.target.value)} type="date" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'14px',boxSizing:'border-box'}}/>
           <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Premium (HK$/mo)</div>
-          <input value={newPremium} onChange={e=>setNewPremium(e.target.value)} type="number" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'20px',boxSizing:'border-box'}}/>
+          <input value={newPremium} onChange={e=>setNewPremium(e.target.value)} type="number" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'14px',boxSizing:'border-box'}}/>
+          {!policy.patient_signed_at&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px',lineHeight:1.5}}>You can set the terms now, but you can only send them to the insurer once the patient has signed.</div>}
           {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{error}</div>}
           <div style={{display:'flex',gap:'8px'}}>
             <Btn style={{flex:1}} onClick={onClose}>Close</Btn>
-            <Btn variant="primary" style={{flex:1}} onClick={handleConfirmRenewal} disabled={saving}>{saving?'Confirming...':'Confirm renewal'}</Btn>
+            <Btn variant="primary" style={{flex:1}} onClick={handleSaveTerms} disabled={saving||!policy.patient_signed_at}>{saving?'Sending...':'Send to insurer'}</Btn>
           </div>
+        </>}
+
+        {stage==='awaiting_insurer' && <>
+          <div style={{background:C.navyLight,border:`0.5px solid ${C.navy}`,borderRadius:'8px',padding:'12px 14px',marginBottom:'18px',fontSize:'12px',color:C.navy,lineHeight:1.5}}>
+            {'\u2713'} Terms sent - {policy.patient_name} renews at HK${policy.premium}/mo from {policy.renewal_date?new Date(policy.renewal_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''}. Waiting on the insurer to confirm the renewal premium was received - this will flip to Active on its own once they do. No action needed from you.
+          </div>
+          <Btn style={{width:'100%'}} onClick={onClose}>Close</Btn>
         </>}
       </div>
     </div>
@@ -2175,13 +2188,15 @@ function RenewalsScreen({ agent, policies, onRenewed }) {
                 </div>
               </div>
               {p.status==='renewal_in_progress'&&!p.contract_ready_at&&<Badge text="Renewal in progress" type="waiting"/>}
-              {p.status==='renewal_in_progress'&&p.contract_ready_at&&!p.patient_signed_at&&<Badge text="Awaiting signature" type="due"/>}
-              {p.status==='renewal_in_progress'&&p.patient_signed_at&&<Badge text="Signed - ready to confirm" type="ok"/>}
+              {p.status==='renewal_in_progress'&&p.contract_ready_at&&!p.patient_signed_at&&!p.renewal_terms_confirmed_at&&<Badge text="Awaiting signature" type="due"/>}
+              {p.status==='renewal_in_progress'&&p.patient_signed_at&&!p.renewal_terms_confirmed_at&&<Badge text="Signed - ready to send" type="ok"/>}
+              {p.status==='renewal_in_progress'&&p.renewal_terms_confirmed_at&&<Badge text="Awaiting insurer" type="waiting"/>}
               {p.patient_requested_renewal_at&&<Badge text="Patient requested renewal" type="due"/>}
               <div style={{marginTop:'10px'}}>
                 <Btn variant="primary" style={{width:'100%',fontSize:'12px'}} onClick={()=>setRenewingPolicy(p)}>
                   {p.status!=='renewal_in_progress' ? 'Start renewal'
-                    : p.contract_ready_at ? 'Confirm renewal'
+                    : p.renewal_terms_confirmed_at ? 'View status'
+                    : p.contract_ready_at ? 'Send terms to insurer'
                     : 'Upload contract for signature'}
                 </Btn>
               </div>
