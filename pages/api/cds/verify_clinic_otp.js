@@ -21,10 +21,11 @@ export default async function handler(req, res) {
   }
 
   const now = new Date().toISOString()
-  await supabase.from('verified_clinics').update({
+  const { error: verifySaveErr } = await supabase.from('verified_clinics').update({
     contact_verified: true, contact_verified_at: now,
     contact_otp_code_hash: null,
   }).eq('id', verifiedClinicId)
+  if (verifySaveErr) return res.status(500).json({ status: 'ERROR', message: 'Code matched, but could not save the result - try again.' })
 
   return res.status(200).json({ status: 'VERIFIED', verifiedAt: now })
 }

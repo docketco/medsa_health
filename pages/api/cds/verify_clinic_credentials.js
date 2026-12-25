@@ -42,6 +42,23 @@ export default async function handler(req, res) {
     }
   }
 
+  // Real gap found live-testing: this shortcut only ever existed for
+  // BRN-based clinics (keyed by the unique index on
+  // business_registration_number) - an ORPHF-only clinic (no BRN, the
+  // common case for a small practice clinic) had no equivalent at all,
+  // so a repeat visit always re-ran OTP from scratch. existingOrphfRow is
+  // looked up once here and reused below at save time too, so an
+  // ORPHF-only clinic dedupes to one row the same way a BRN-based one does.
+  let existingOrphfRow = null
+  if (!brn && orphf) {
+    const { data: existing } = await supabase.from('verified_clinics')
+      .select('*').eq('orphf_registration_code', orphf).is('business_registration_number', null).maybeSingle()
+    existingOrphfRow = existing || null
+    if (existing && existing.overall_status !== 'unverified' && existing.re_verify_after && new Date(existing.re_verify_after) > new Date()) {
+      return res.status(200).json({ status: 'REMEMBERED', ...existing })
+    }
+  }
+
   // Real, live check against the Companies Registry's actual API.
   let brStatus = 'unchecked', brMatchedName = null, brRaw = null
   if (brn) {
@@ -108,7 +125,12 @@ export default async function handler(req, res) {
   let savedRow = null
   const query = brn
     ? supabase.from('verified_clinics').upsert(record, { onConflict: 'business_registration_number' }).select().maybeSingle()
-    : supabase.from('verified_clinics').insert(record).select().maybeSingle()
+    // ORPHF-only clinics have no BRN to upsert against - update the same
+    // row found above if a dedup target already exists (whether or not
+    // its re-verify window was still fresh), otherwise insert fresh.
+    : existingOrphfRow
+      ? supabase.from('verified_clinics').update(record).eq('id', existingOrphfRow.id).select().maybeSingle()
+      : supabase.from('verified_clinics').insert(record).select().maybeSingle()
   const { data, error: saveErr } = await query
   if (saveErr) {
     return res.status(500).json({ status: 'ERROR', message: 'Could not save the verification result.' })

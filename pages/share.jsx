@@ -30,7 +30,7 @@ import QrScanner from '../components/QrScanner'
 // has no relationship with (see the matching note in TpaClinicApp.jsx).
 
 export default function SharePage() {
-  const [stage, setStage] = useState('gate') // gate | otp_channel_choice | otp_challenge | choose | upload_file | upload_scan | upload_syncing | upload_done | download_scan | download_waiting | download_ready | error
+  const [stage, setStage] = useState('gate') // gate | unverified_name | otp_channel_choice | otp_challenge | choose | upload_file | upload_scan | upload_syncing | upload_done | download_scan | download_waiting | download_ready | error
   const [clinicName, setClinicName] = useState('')
   const [clinicRegNumber, setClinicRegNumber] = useState('')
   const [businessRegNumber, setBusinessRegNumber] = useState('')
@@ -48,6 +48,12 @@ export default function SharePage() {
   const [requestId, setRequestId] = useState(null)
   const [bundledRecords, setBundledRecords] = useState(null)
   const [noContactOnFile, setNoContactOnFile] = useState(false)
+  // Set only once a real registry match's contact was actually confirmed
+  // (a fresh OTP pass, or a REMEMBERED record that was already
+  // contact-verified on a past visit) - per your call, this is what
+  // should actually flip the resulting upload/download from "unverified"
+  // to "verified", not just having gone through the motions of this flow.
+  const [contactVerified, setContactVerified] = useState(false)
   // Real gap: upload used to need the patient physically present with
   // their QR (a scan is the only thing that ever resolved a patient) -
   // useless for the common case of results coming back days later, long
@@ -58,59 +64,80 @@ export default function SharePage() {
   const [typedIdError, setTypedIdError] = useState(null)
   const [resolvingTypedId, setResolvingTypedId] = useState(false)
 
+  // Redesigned per your call: ORPHF/BRN alone is enough to verify
+  // eligibility and move straight to OTP - a self-typed clinic name was
+  // never used for verification (only the registry's own matched name
+  // is), so asking for it upfront was a redundant extra field. A name is
+  // only ever asked for now in the one case where nothing can be
+  // verified at all and there's genuinely no other way to label the
+  // record (see handleUnverifiedNameSubmit below).
   async function handleGateSubmit() {
-    if (!clinicName.trim()) { setGateError('Clinic name is required.'); return }
     if (!clinicRegNumber.trim() && !businessRegNumber.trim()) { setGateError('At least one real registration number (ORPHF or Business Registration) is required to verify eligibility.'); return }
     setGateError(null)
     setVerifying(true)
     try {
-      // Document upload is shelved for now - nothing reads these files
-      // back or checks them against anything, so they added no real
-      // verification, only storage. OTP against the registry's own
-      // contact info is the actual gate here.
       const res = await fetch('/api/cds/verify_clinic_credentials', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ businessRegistrationNumber: businessRegNumber, orphfCode: clinicRegNumber, clinicNameDeclared: clinicName }),
+        body: JSON.stringify({ businessRegistrationNumber: businessRegNumber, orphfCode: clinicRegNumber }),
       })
       const result = await res.json()
-      setVerificationResult(result)
-      setVerifying(false)
-      setNoContactOnFile(false)
-
-      // Already remembered and already contact-verified from a past
-      // visit - nothing further needed.
-      if (result.status === 'REMEMBERED' && result.contact_verified) { setStage('choose'); return }
-
-      // Real bug found live-testing: this used to check `result.id` alone
-      // to decide whether to even attempt a channel lookup - but result.id
-      // is set whenever the verification record saved at all, match or
-      // not. That meant a clinic that matched NO registry still fell into
-      // the "matched a real registry, but no contact on file" branch below,
-      // which is simply false for it - "unverified"/"no_match" above
-      // already says what actually happened. Only attempt contact
-      // confirmation when there was a real match to confirm contact for.
-      const realMatch = result.br_status === 'matched' || result.orphf_status === 'matched'
-      if (realMatch && result.id) {
-        const chRes = await fetch('/api/cds/send_clinic_otp', {
-          method: 'POST', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({ verifiedClinicId: result.id, action: 'list_channels' }),
-        })
-        const chResult = await chRes.json()
-        if (chResult.channels?.length > 0) {
-          setOtpChannels(chResult.channels)
-          setStage('otp_channel_choice')
-          return
-        }
-        // Matched, but the registry itself has no phone or email on file -
-        // contact verification genuinely isn't possible here, not skipped.
-        setNoContactOnFile(true)
-      }
-      setStage('choose')
+      await afterVerification(result)
     } catch (e) {
-      setVerificationResult({ status: 'ERROR', message: 'Could not reach the verification service.' })
-      setVerifying(false)
-      setStage('choose')
+      await afterVerification({ status: 'ERROR', message: 'Could not reach the verification service.' })
     }
+  }
+
+  async function afterVerification(result) {
+    setVerificationResult(result)
+    setVerifying(false)
+    setNoContactOnFile(false)
+
+    const realMatch = result.br_status === 'matched' || result.orphf_status === 'matched'
+
+    // Nothing matched (or the check itself failed) - there's no verified
+    // name to label the record with, so this is the one case that still
+    // needs a self-declared name, with a clear "this clinic could not be
+    // verified" warning once it's entered. Real security tradeoff, not
+    // hidden: this name is never checked against anything, same honest
+    // gap as the shelved document-upload idea.
+    if (!realMatch) { setStage('unverified_name'); return }
+
+    // Already remembered and already contact-verified from a past visit
+    // - skip straight through, no OTP needed again.
+    if (result.status === 'REMEMBERED' && result.contact_verified) {
+      setContactVerified(true)
+      setStage('choose')
+      return
+    }
+
+    if (result.id) {
+      const chRes = await fetch('/api/cds/send_clinic_otp', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ verifiedClinicId: result.id, action: 'list_channels' }),
+      })
+      const chResult = await chRes.json()
+      if (chResult.channels?.length > 0) {
+        setOtpChannels(chResult.channels)
+        setStage('otp_channel_choice')
+        return
+      }
+      // Matched, but the registry itself has no phone or email on file -
+      // contact verification genuinely isn't possible here, not skipped.
+      // Deliberately NOT offering a self-typed phone/license-upload
+      // fallback here - either one would be just as unprovable as the
+      // registry number alone, re-opening exactly the gap this step
+      // exists to close. The only real fix for a clinic like this is a
+      // human-verified onboarding step (the same shape as /medical-scan's
+      // contracted-institution path), not a form field.
+      setNoContactOnFile(true)
+    }
+    setStage('choose')
+  }
+
+  async function handleUnverifiedNameSubmit() {
+    if (!clinicName.trim()) { setGateError('A clinic name is required so the record can be labeled.'); return }
+    setGateError(null)
+    setStage('choose')
   }
 
   async function handleChooseChannel(channel) {
@@ -126,6 +153,7 @@ export default function SharePage() {
   }
 
   async function handleOtpVerify() {
+    if (otpCode.trim().length < 6) return
     setOtpVerifying(true)
     const res = await fetch('/api/cds/verify_clinic_otp', {
       method: 'POST', headers: {'Content-Type':'application/json'},
@@ -134,7 +162,7 @@ export default function SharePage() {
     const result = await res.json()
     setOtpVerifyResult(result)
     setOtpVerifying(false)
-    if (result.status === 'VERIFIED') setStage('choose')
+    if (result.status === 'VERIFIED') { setContactVerified(true); setStage('choose') }
   }
 
   // Real gap found while fixing this: the uploaded file used to only
@@ -161,9 +189,15 @@ export default function SharePage() {
     const path = `${patient.medsa_id || patient.id}/${Date.now()}-${file.name}`
     const { error: upErr } = await supabase.storage.from('patient-uploaded-records').upload(path, file)
     if (upErr) { setError(upErr.message); setStage('error'); return }
+    // Per your call: an upload whose clinic actually passed a real
+    // registry match AND confirmed contact (fresh OTP or a remembered
+    // prior verification) should come through clean as "verified" - not
+    // lumped in with one that only matched a public registry number, or
+    // one that matched nothing at all. Everything else still lands as
+    // 'unverified', same as before.
     const { error: attErr } = await supabase.from('medical_record_attachments').insert({
       patient_id: patient.id, category: 'other', file_url: path,
-      file_name: `${displayName}: ${file.name}`, verification_status: 'unverified',
+      file_name: `${displayName}: ${file.name}`, verification_status: contactVerified ? 'verified' : 'unverified',
     })
     if (attErr) { setError(attErr.message); setStage('error'); return }
     await supabase.from('external_share_requests').insert({
@@ -224,13 +258,20 @@ export default function SharePage() {
         {stage==='gate' && <>
           <div style={{fontSize:'17px',fontWeight:700,marginBottom:'6px'}}>Medsa Share</div>
           <div style={{fontSize:'13px',color:C.textSub,marginBottom:'18px'}}>For a clinic not using Medsa. Verify your clinic before sending or requesting patient data.</div>
-          <input value={clinicName} onChange={e=>setClinicName(e.target.value)} placeholder="Clinic name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'10px'}}/>
-          <input value={clinicRegNumber} onChange={e=>setClinicRegNumber(e.target.value)} placeholder="ORPHF licence/exemption code (e.g. CE000001)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input value={clinicRegNumber} onChange={e=>setClinicRegNumber(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleGateSubmit()}} placeholder="ORPHF licence/exemption code (e.g. CE000001)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
           <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px'}}>or</div>
-          <input value={businessRegNumber} onChange={e=>setBusinessRegNumber(e.target.value)} placeholder="Business Registration Number (e.g. C1572528)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
-          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'14px'}}>Only one of these two is required - fill in whichever one you actually have.</div>
+          <input value={businessRegNumber} onChange={e=>setBusinessRegNumber(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleGateSubmit()}} placeholder="Business Registration Number (e.g. C1572528)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'14px'}}>Only one of these two is required - fill in whichever one you actually have. No need to enter a clinic name here - if either number matches a real registry, we already know the clinic's actual name from there.</div>
           {gateError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{gateError}</div>}
           <button onClick={handleGateSubmit} disabled={verifying} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:verifying?'default':'pointer',opacity:verifying?0.7:1}}>{verifying?'Verifying...':'Continue'}</button>
+        </>}
+
+        {stage==='unverified_name' && <>
+          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>What's the clinic's name?</div>
+          <div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#c62828'}}>{'\u26a0'} Neither number you entered matched a real registry, so there's no verified name on file to use - this one will be self-declared and shown to the patient as unverified.</div>
+          <input value={clinicName} onChange={e=>setClinicName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleUnverifiedNameSubmit()}} placeholder="Clinic name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
+          {gateError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{gateError}</div>}
+          <button onClick={handleUnverifiedNameSubmit} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer'}}>Continue</button>
         </>}
 
         {stage==='otp_channel_choice' && <>
@@ -248,9 +289,10 @@ export default function SharePage() {
           <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>Enter the code</div>
           <div style={{fontSize:'12px',color:C.textSub,marginBottom:'14px'}}>Sent via {otpState?.channel} to {otpState?.target} - the registry's own contact for this clinic.</div>
           {otpState?.devOnlyCode&&<div style={{background:'#fff3e0',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#e65100'}}>{'\u25c7'} No live SMS/voice/email provider connected yet - shown here for now: <strong>{otpState.devOnlyCode}</strong></div>}
-          <input value={otpCode} onChange={e=>setOtpCode(e.target.value)} placeholder="6-digit code" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'10px',letterSpacing:'2px'}}/>
+          <input value={otpCode} onChange={e=>setOtpCode(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleOtpVerify()}} placeholder="6-digit code" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'10px',letterSpacing:'2px'}}/>
           {otpVerifyResult?.status==='INCORRECT'&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px'}}>That code doesn't match.</div>}
           {otpVerifyResult?.status==='EXPIRED'&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px'}}>That code expired - request a new one.</div>}
+          {otpVerifyResult?.status==='ERROR'&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px'}}>{otpVerifyResult.message || 'Something went wrong - try again.'}</div>}
           <button onClick={handleOtpVerify} disabled={otpVerifying||otpCode.length<6} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',marginBottom:'8px',opacity:otpVerifying||otpCode.length<6?0.6:1}}>{otpVerifying?'Checking...':'Confirm'}</button>
           <button onClick={()=>setStage('otp_channel_choice')} style={{width:'100%',padding:'10px',background:'none',border:'none',color:C.textSub,fontSize:'12px',cursor:'pointer'}}>Try a different channel</button>
         </>}
@@ -285,7 +327,7 @@ export default function SharePage() {
           <QrScanner onScan={(data)=>handleQrScanned(data,'upload')} onCancel={()=>setStage('upload_file')}/>
           <div style={{marginTop:'16px',paddingTop:'16px',borderTop:`0.5px solid ${C.border}`}}>
             <div style={{fontSize:'12px',color:C.textSub,marginBottom:'8px'}}>Patient not here to scan? (e.g. a result that came back after their visit) Enter their HKID instead - the one you already have on file from this patient's visit:</div>
-            <input value={typedHkid} onChange={e=>{setTypedHkid(e.target.value);setTypedIdError(null)}} placeholder="A123456(7)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'8px'}}/>
+            <input value={typedHkid} onChange={e=>{setTypedHkid(e.target.value);setTypedIdError(null)}} onKeyDown={e=>{if(e.key==='Enter')handleTypedIdUpload()}} placeholder="A123456(7)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'8px'}}/>
             {typedIdError&&<div style={{fontSize:'12px',color:C.red,marginBottom:'8px'}}>{typedIdError}</div>}
             <button onClick={handleTypedIdUpload} disabled={!typedHkid.trim()||resolvingTypedId} style={{width:'100%',padding:'11px',background:typedHkid.trim()?C.card:C.beige,border:'none',borderRadius:'8px',fontWeight:600,cursor:typedHkid.trim()?'pointer':'default'}}>{resolvingTypedId?'Looking up…':'Send by HKID'}</button>
           </div>
