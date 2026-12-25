@@ -246,14 +246,14 @@ export default function MedicalScanPage() {
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Choose your own password</div>
                 <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>This account is still using its one-time temporary password - set a real one to continue.</div>
-                <input type="password" value={forcedNewPassword} onChange={e => { setForcedNewPassword(e.target.value); setForcePasswordError(null) }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input type="password" value={forcedNewPassword} onChange={e => { setForcedNewPassword(e.target.value); setForcePasswordError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !forcingPasswordChange && forcedNewPassword) handleForcePasswordChange() }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
                 {forcePasswordError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{forcePasswordError}</div>}
                 <button onClick={handleForcePasswordChange} disabled={forcingPasswordChange || !forcedNewPassword} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{forcingPasswordChange ? 'Saving…' : 'Set password & continue'}</button>
               </>
             ) : (
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>{selectedStaff.full_name} - enter your PIN</div>
-                <input type="password" value={pin} onChange={e => { setPin(e.target.value); setPinError(null) }} placeholder="PIN" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input type="password" value={pin} onChange={e => { setPin(e.target.value); setPinError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !checkingPin && pin) handlePinConfirm() }} placeholder="PIN" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
                 {pinError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{pinError}</div>}
                 <button onClick={handlePinConfirm} disabled={checkingPin || !pin} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{checkingPin ? 'Checking…' : 'Sign in'}</button>
               </>
@@ -268,7 +268,7 @@ export default function MedicalScanPage() {
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Your institutional email</div>
                 <div style={{ fontSize: '11px', color: C.textMuted, marginBottom: '8px' }}>Only email domains Medsa has a signed scan-access contract with can get a code - if yours doesn't work, ask your institution to contact Medsa.</div>
-                <input value={email} onChange={e => setEmail(e.target.value)} placeholder="you@fd.gov.hk" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !sendingEmail && email.trim()) handleSendEmailOtp() }} placeholder="you@fd.gov.hk" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
                 {otpError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{otpError}</div>}
                 <button onClick={handleSendEmailOtp} disabled={sendingEmail || !email.trim()} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{sendingEmail ? 'Sending…' : 'Send code'}</button>
               </>
@@ -276,7 +276,7 @@ export default function MedicalScanPage() {
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Enter the code sent to {email}</div>
                 {emailDevCode && <div style={{ fontSize: '12px', color: C.textMuted, marginBottom: '8px' }}>No live email provider connected yet - your code is: <b>{emailDevCode}</b></div>}
-                <input value={otpCode} onChange={e => { setOtpCode(e.target.value); setOtpError(null) }} placeholder="6-digit code" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input value={otpCode} onChange={e => { setOtpCode(e.target.value); setOtpError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !verifyingOtp && otpCode.trim()) handleVerifyEmailOtp() }} placeholder="6-digit code" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
                 {otpError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{otpError}</div>}
                 <button onClick={handleVerifyEmailOtp} disabled={verifyingOtp || !otpCode.trim()} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{verifyingOtp ? 'Verifying…' : 'Verify'}</button>
               </>

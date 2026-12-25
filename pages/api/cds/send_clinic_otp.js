@@ -78,10 +78,17 @@ export default async function handler(req, res) {
   const now = new Date()
   const expiresAt = new Date(now.getTime() + 10*60*1000)
 
-  await supabase.from('verified_clinics').update({
+  // Real bug found live-testing: this write's error was never checked,
+  // and contact_otp_target/contact_otp_code_hash/contact_otp_sent_at/
+  // contact_otp_expires_at didn't exist as columns on verified_clinics at
+  // all until now - so the code shown on screen below was never actually
+  // the one stored, and verify_clinic_otp.js always found no pending
+  // challenge for it. The OTP confirm step has never worked for anyone.
+  const { error: otpSaveErr } = await supabase.from('verified_clinics').update({
     contact_otp_target: target, contact_otp_code_hash: codeHash,
     contact_otp_sent_at: now.toISOString(), contact_otp_expires_at: expiresAt.toISOString(),
   }).eq('id', verifiedClinicId)
+  if (otpSaveErr) return res.status(500).json({ status: 'ERROR', message: 'Could not prepare the code - try again.' })
 
   return res.status(200).json({
     status: 'SENT', channel, target, expiresInMinutes: 10,
