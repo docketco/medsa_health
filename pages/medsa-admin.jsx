@@ -1732,9 +1732,19 @@ function ShareOutreachTab() {
 
   async function load() {
     setLoading(true)
-    const { data } = await supabase.from('verified_clinics').select('*')
-      .order('visit_count',{ascending:false}).order('last_seen_at',{ascending:false})
-    setRows(data||[])
+    const [{ data: clinics }, { data: requests }] = await Promise.all([
+      supabase.from('verified_clinics').select('*').order('visit_count',{ascending:false}).order('last_seen_at',{ascending:false}),
+      supabase.from('external_share_requests').select('clinic_registration_number, patient_present'),
+    ])
+    const presenceByReg = {}
+    ;(requests||[]).forEach(req => {
+      if (!req.clinic_registration_number) return
+      const bucket = presenceByReg[req.clinic_registration_number] || { total: 0, present: 0 }
+      bucket.total++
+      if (req.patient_present) bucket.present++
+      presenceByReg[req.clinic_registration_number] = bucket
+    })
+    setRows((clinics||[]).map(c => ({ ...c, _presence: presenceByReg[c.business_registration_number] || presenceByReg[c.orphf_registration_code] || null })))
     setLoading(false)
   }
   useEffect(() => { load() }, [])
@@ -1746,11 +1756,26 @@ function ShareOutreachTab() {
     setSavingId(null)
   }
 
+  // Visibility into the "no_match, self-declared, unverified" volume -
+  // the flag you raised: letting those through is fine for one-off
+  // continuity of care, but worth watching in aggregate, since a high
+  // rate of it is a real credibility problem with an insurance partner.
+  const unverifiedCount = rows.filter(r => r.overall_status === 'unverified').length
+  const verifiedCount = rows.filter(r => r.overall_status === 'verified').length
+  const partialCount = rows.filter(r => r.overall_status === 'partial').length
+
   return (
     <div>
-      <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
+      <div style={{fontSize:'12px',color:C.textSub,marginBottom:'12px',lineHeight:1.5}}>
         Every clinic that's come through Medsa Share (/share - upload or download, no partnership), ordered by how often. A clinic that keeps coming back is a real candidate for converting into a full Medsa partner - this is just a worklist, nothing here changes what /share itself does.
       </div>
+      {!loading && rows.length>0 && (
+        <div style={{display:'flex',gap:'8px',marginBottom:'16px',fontSize:'11px'}}>
+          <div style={{flex:1,textAlign:'center',padding:'8px',borderRadius:'8px',background:C.card,border:`0.5px solid ${C.border}`}}><div style={{fontWeight:700,fontSize:'15px',color:C.green}}>{verifiedCount}</div>verified</div>
+          <div style={{flex:1,textAlign:'center',padding:'8px',borderRadius:'8px',background:C.card,border:`0.5px solid ${C.border}`}}><div style={{fontWeight:700,fontSize:'15px',color:C.amber}}>{partialCount}</div>partial</div>
+          <div style={{flex:1,textAlign:'center',padding:'8px',borderRadius:'8px',background:C.card,border:`0.5px solid ${C.border}`}}><div style={{fontWeight:700,fontSize:'15px',color:C.red}}>{unverifiedCount}</div>never matched a registry</div>
+        </div>
+      )}
       {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
       {!loading&&rows.length===0&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>No clinics have used Medsa Share yet.</div>}
       {!loading&&rows.map(r=>{
@@ -1762,6 +1787,7 @@ function ShareOutreachTab() {
                 <div style={{fontSize:'13px',fontWeight:600}}>{name}</div>
                 <div style={{fontSize:'11px',color:C.textMuted}}>{r.business_registration_number||r.orphf_registration_code||'—'} · {r.overall_status}{r.contact_verified?' · contact confirmed':''}</div>
                 <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Last seen {r.last_seen_at?new Date(r.last_seen_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'} · first seen {r.first_verified_at?new Date(r.first_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'}</div>
+                {r._presence && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r._presence.present} of {r._presence.total} visits had the patient physically present (QR scan, not typed ID)</div>}
               </div>
               <div style={{textAlign:'center',flexShrink:0}}>
                 <div style={{fontSize:'20px',fontWeight:700,color:C.green}}>{r.visit_count||1}</div>

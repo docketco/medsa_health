@@ -102,14 +102,15 @@ export default function SharePage() {
     // gap as the shelved document-upload idea.
     if (!realMatch) { setStage('unverified_name'); return }
 
-    // Already remembered and already contact-verified from a past visit
-    // - skip straight through, no OTP needed again.
-    if (result.status === 'REMEMBERED' && result.contact_verified) {
-      setContactVerified(true)
-      setStage('choose')
-      return
-    }
-
+    // Real gap you caught: this used to skip OTP entirely for 30 days
+    // once ANY successful OTP had happened for this registration number -
+    // but the registration number is public information, not a secret,
+    // and there's no session/device binding here at all. That meant
+    // anyone who typed the same ORPHF/BRN code - not just whoever
+    // actually passed the OTP - got a free, OTP-less pass for the rest
+    // of the window. "Remembered" now only means "skip re-querying the
+    // external registry APIs" - contact (OTP) is always re-confirmed,
+    // every single visit, no matter how recently it last passed.
     if (result.id) {
       const chRes = await fetch('/api/cds/send_clinic_otp', {
         method: 'POST', headers: {'Content-Type':'application/json'},
@@ -183,17 +184,26 @@ export default function SharePage() {
     return verificationResult?.clinic_name_matched_orphf || verificationResult?.clinic_name_matched_br || null
   }
 
-  async function completeUpload(patient) {
+  // Per your call: a real patient physically scanning their own QR in
+  // front of the clinic is a much stronger signal than registry+OTP
+  // alone - faking that needs a real, cooperating patient present, not
+  // just a phished code. Tracked here (external_share_requests only, not
+  // on the record itself) so it can surface in the outreach tracker as
+  // an extra confidence signal, separate from verification_status.
+  async function completeUpload(patient, patientPresent) {
     setStage('upload_syncing')
     const displayName = verifiedClinicName() || clinicName
     const path = `${patient.medsa_id || patient.id}/${Date.now()}-${file.name}`
     const { error: upErr } = await supabase.storage.from('patient-uploaded-records').upload(path, file)
     if (upErr) { setError(upErr.message); setStage('error'); return }
     // Per your call: an upload whose clinic actually passed a real
-    // registry match AND confirmed contact (fresh OTP or a remembered
-    // prior verification) should come through clean as "verified" - not
-    // lumped in with one that only matched a public registry number, or
-    // one that matched nothing at all. Everything else still lands as
+    // registry match AND confirmed contact (fresh OTP - never skipped,
+    // see afterVerification above) should come through clean as
+    // "verified" - not lumped in with one that only matched a public
+    // registry number, or one that matched nothing at all, or one where
+    // the registry had no contact on file at all (contactVerified can
+    // only ever be true from a real OTP pass, so that case already
+    // can't reach 'verified' here). Everything else lands as
     // 'unverified', same as before.
     const { error: attErr } = await supabase.from('medical_record_attachments').insert({
       patient_id: patient.id, category: 'other', file_url: path,
@@ -204,6 +214,7 @@ export default function SharePage() {
       patient_id: patient.id, direction: 'upload', clinic_name: displayName, clinic_registration_number: clinicRegNumber || businessRegNumber,
       status: 'fulfilled', uploaded_file_url: path, uploaded_file_name: file.name,
       responded_at: new Date().toISOString(), expires_at: new Date(Date.now() + 24*60*60*1000).toISOString(),
+      patient_present: patientPresent,
     })
     setStage('upload_done')
   }
@@ -215,7 +226,7 @@ export default function SharePage() {
     const { data: patient } = await supabase.from('patients').select('id, full_name, medsa_id').eq('hkid', id).maybeSingle()
     setResolvingTypedId(false)
     if (!patient) { setTypedIdError("No patient found with that HKID - double-check it, or ask them to show you their QR code instead."); return }
-    await completeUpload(patient)
+    await completeUpload(patient, false)
   }
 
   async function handleQrScanned(qrData, direction) {
@@ -223,11 +234,11 @@ export default function SharePage() {
     if (!patient) { setError('Could not find a patient for this QR code.'); setStage('error'); return }
 
     if (direction === 'upload') {
-      await completeUpload(patient)
+      await completeUpload(patient, true)
     } else {
       const { data: req, error: insErr } = await supabase.from('external_share_requests').insert({
         patient_id: patient.id, direction: 'download', clinic_name: verifiedClinicName() || clinicName, clinic_registration_number: clinicRegNumber || businessRegNumber,
-        status: 'pending', expires_at: new Date(Date.now() + 30*60*1000).toISOString(),
+        status: 'pending', expires_at: new Date(Date.now() + 30*60*1000).toISOString(), patient_present: true,
       }).select('id').maybeSingle()
       if (insErr || !req) { setError(insErr?.message || 'Could not create the request.'); setStage('error'); return }
       setRequestId(req.id)
