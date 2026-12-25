@@ -46,13 +46,13 @@ module.exports = {
 
   // Patient login is HKID + phone number only - there is no password field
   // on this flow (PatientApp.jsx ~line 11344 flags this itself as a stand-in
-  // for a real password/SMS-OTP login). Fill these in once a dedicated
-  // patient test account exists for unattended runs - signup itself is
-  // covered by tests/account-creation.spec.js instead of a fixed login,
-  // since that flow is the thing under test.
+  // for a real password/SMS-OTP login). This is the main guardian test
+  // account ("ikea  kau") already used throughout the QA checklist's Kids/
+  // Guardian test profiles - signup itself is covered by a dedicated spec
+  // instead of a fixed login, since that flow is the thing under test.
   patient: {
-    hkid: env('E2E_PATIENT_HKID', ''),
-    phone: env('E2E_PATIENT_PHONE', ''),
+    hkid: env('E2E_PATIENT_HKID', 'Y5656567'),
+    phone: env('E2E_PATIENT_PHONE', '45675434565'),
   },
 
   // medsa-admin has no login form of its own at all - middleware.js gates
