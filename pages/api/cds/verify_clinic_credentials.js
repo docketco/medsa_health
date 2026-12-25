@@ -19,7 +19,7 @@ const REVERIFY_DAYS = 90
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-  const { businessRegistrationNumber, orphfCode, clinicNameDeclared, businessRegDocPath, orphfLicenceDocPath } = req.body
+  const { businessRegistrationNumber, orphfCode, clinicNameDeclared } = req.body
   if (!businessRegistrationNumber?.trim() && !orphfCode?.trim()) {
     return res.status(400).json({ status: 'ERROR', message: 'At least one of businessRegistrationNumber or orphfCode is required.' })
   }
@@ -95,17 +95,25 @@ export default async function handler(req, res) {
     br_status: brStatus, orphf_status: orphfStatus, overall_status: overallStatus,
     first_verified_at: now.toISOString(), last_checked_at: now.toISOString(),
     re_verify_after: reVerifyAfter.toISOString(), raw_br_response: brRaw,
-    business_reg_doc_path: businessRegDocPath || null, orphf_licence_doc_path: orphfLicenceDocPath || null,
   }
 
+  // Real bug found live-testing: this used to also write
+  // business_reg_doc_path/orphf_licence_doc_path, columns that were never
+  // actually added to this table (no caller ever sent them either - the
+  // doc-upload idea here was shelved before the table caught up). Every
+  // insert/upsert below failed silently (error was never checked), so
+  // verified_clinics never actually got a row, result.id was always
+  // undefined, and every caller downstream (the /share OTP flow, the
+  // 90-day "system remembers" cache) silently degraded to "no record".
   let savedRow = null
-  if (brn) {
-    const { data } = await supabase.from('verified_clinics').upsert(record, { onConflict: 'business_registration_number' }).select().maybeSingle()
-    savedRow = data
-  } else {
-    const { data } = await supabase.from('verified_clinics').insert(record).select().maybeSingle()
-    savedRow = data
+  const query = brn
+    ? supabase.from('verified_clinics').upsert(record, { onConflict: 'business_registration_number' }).select().maybeSingle()
+    : supabase.from('verified_clinics').insert(record).select().maybeSingle()
+  const { data, error: saveErr } = await query
+  if (saveErr) {
+    return res.status(500).json({ status: 'ERROR', message: 'Could not save the verification result.' })
   }
+  savedRow = data
 
   return res.status(200).json({ status: 'CHECKED', ...(savedRow || record) })
 }
