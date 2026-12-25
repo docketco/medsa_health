@@ -92,6 +92,12 @@ export default function SharePage() {
     setVerifying(false)
     setNoContactOnFile(false)
 
+    // Per your call: once too many never-matched attempts come through
+    // (verify_clinic_credentials.js tracks the real rate), the
+    // self-declared-name fallback stops being offered at all - this
+    // routes to a human/in-person verification instead.
+    if (result.status === 'BLOCKED') { setStage('blocked'); return }
+
     const realMatch = result.br_status === 'matched' || result.orphf_status === 'matched'
 
     // Nothing matched (or the check itself failed) - there's no verified
@@ -275,6 +281,12 @@ export default function SharePage() {
           <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'14px'}}>Only one of these two is required - fill in whichever one you actually have. No need to enter a clinic name here - if either number matches a real registry, we already know the clinic's actual name from there.</div>
           {gateError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{gateError}</div>}
           <button onClick={handleGateSubmit} disabled={verifying} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:verifying?'default':'pointer',opacity:verifying?0.7:1}}>{verifying?'Verifying...':'Continue'}</button>
+        </>}
+
+        {stage==='blocked' && <>
+          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>We can't verify this automatically</div>
+          <div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#c62828',lineHeight:1.5}}>{verificationResult?.message || "This registration number could not be matched to a real clinic registry, and we're no longer able to let that through automatically."}</div>
+          <div style={{fontSize:'13px',color:C.textSub,lineHeight:1.5}}>Please contact Medsa directly so we can verify your clinic in person.</div>
         </>}
 
         {stage==='unverified_name' && <>

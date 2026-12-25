@@ -123,6 +123,29 @@ export default async function handler(req, res) {
     ? ((brn && brStatus !== 'matched') || (orphf && orphfStatus !== 'matched') ? 'partial' : 'verified')
     : 'unverified'
 
+  // Per your call: once "never matched a real registry" attempts cross
+  // 10% of everyone ever checked, letting the self-declared-name
+  // fallback through stops being a reasonable continuity-of-care
+  // tradeoff - past that point it reads as more scam surface than
+  // genuine registry-coverage gap. Past the threshold, routes to a
+  // human (in-person) verification instead, same as anyone who can't
+  // pass this gate at all. Gated on a minimum sample size so a handful
+  // of early legitimate gaps can't trip this before there's a real
+  // signal - deliberately not persisted, since a blocked attempt isn't
+  // a real clinic record worth cluttering the outreach tracker with.
+  if (overallStatus === 'unverified') {
+    const { count: totalCount } = await supabase.from('verified_clinics').select('id', { count: 'exact', head: true })
+    const { count: unverifiedCount } = await supabase.from('verified_clinics').select('id', { count: 'exact', head: true }).eq('overall_status', 'unverified')
+    const sampleSize = (totalCount || 0) + 1
+    const rate = ((unverifiedCount || 0) + 1) / sampleSize
+    if (sampleSize >= 10 && rate >= 0.10) {
+      return res.status(200).json({
+        status: 'BLOCKED',
+        message: 'This registration number could not be matched to a real clinic registry, and too many unverifiable attempts have come through this way recently. Please contact Medsa directly so we can verify your clinic in person.',
+      })
+    }
+  }
+
   const now = new Date()
   const reVerifyAfter = new Date(now.getTime() + REVERIFY_DAYS*24*60*60*1000)
 
