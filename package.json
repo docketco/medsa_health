@@ -21,6 +21,7 @@
     "react-dom": "18.3.1",
     "resend": "^6.24.0",
     "stripe": "^22.6.0",
+    "twilio": "^6.4.1",
     "who-growth-standards": "^1.0.1"
   },
   "devDependencies": {
