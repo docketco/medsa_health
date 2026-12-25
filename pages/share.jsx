@@ -81,9 +81,16 @@ export default function SharePage() {
       // visit - nothing further needed.
       if (result.status === 'REMEMBERED' && result.contact_verified) { setStage('choose'); return }
 
-      // Otherwise, find out which real channels are actually available -
-      // never guess or auto-pick one.
-      if (result.id) {
+      // Real bug found live-testing: this used to check `result.id` alone
+      // to decide whether to even attempt a channel lookup - but result.id
+      // is set whenever the verification record saved at all, match or
+      // not. That meant a clinic that matched NO registry still fell into
+      // the "matched a real registry, but no contact on file" branch below,
+      // which is simply false for it - "unverified"/"no_match" above
+      // already says what actually happened. Only attempt contact
+      // confirmation when there was a real match to confirm contact for.
+      const realMatch = result.br_status === 'matched' || result.orphf_status === 'matched'
+      if (realMatch && result.id) {
         const chRes = await fetch('/api/cds/send_clinic_otp', {
           method: 'POST', headers: {'Content-Type':'application/json'},
           body: JSON.stringify({ verifiedClinicId: result.id, action: 'list_channels' }),
@@ -94,12 +101,10 @@ export default function SharePage() {
           setStage('otp_channel_choice')
           return
         }
+        // Matched, but the registry itself has no phone or email on file -
+        // contact verification genuinely isn't possible here, not skipped.
+        setNoContactOnFile(true)
       }
-      // No registry contact of any kind on file for this clinic at all -
-      // contact verification genuinely isn't possible here, not skipped.
-      // Flagged explicitly rather than landing on "choose" with no
-      // explanation - this previously looked identical to a bug.
-      setNoContactOnFile(true)
       setStage('choose')
     } catch (e) {
       setVerificationResult({ status: 'ERROR', message: 'Could not reach the verification service.' })
