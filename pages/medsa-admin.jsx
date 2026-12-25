@@ -65,7 +65,7 @@ export default function MedsaAdminPage() {
             neither is core to the insurer/agent/patient bridge this app
             is now scoped to. ConfinementHelpersTab and VerifiedProsTab
             left defined/untouched below (frozen, not deleted). */}
-        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['cardorders','badge','Card Orders'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
+        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['cardorders','badge','Card Orders'],['shareoutreach','badge','Share Outreach'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
           <div key={k} onClick={()=>setTab(k)} style={{position:'relative',flex:1,minWidth:70,padding:'10px',borderRadius:'8px',textAlign:'center',fontSize:'13px',fontWeight:600,cursor:'pointer',background:tab===k?C.green:C.card,color:tab===k?'#fff':C.text,display:'flex',flexDirection:'column',alignItems:'center',gap:'4px'}}>
             {k==='agentverification'&&pendingAgentCount>0&&<span style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{pendingAgentCount}</span>}
             <Icon name={ic} size={18}/>
@@ -86,6 +86,7 @@ export default function MedsaAdminPage() {
       {tab==='clinics' && <ClinicsTab/>}
       {tab==='scandomains' && <ScanDomainsTab/>}
       {tab==='cardorders' && <CardOrdersTab/>}
+      {tab==='shareoutreach' && <ShareOutreachTab/>}
       {false&&tab==='tpa' && <TpaClinicsTab/>}
       {tab==='apiclients' && <ApiClientsTab/>}
       {tab==='recovery' && <AccountRecoveryTab/>}
@@ -1711,6 +1712,71 @@ function CardOrdersTab() {
           {o.status==='paid'&&<button onClick={()=>markShipped(o.id)} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer',flexShrink:0}}>Mark shipped</button>}
         </div>
       ))}
+    </div>
+  )
+}
+
+// Per your call: /share's registry+OTP gate already does real work
+// identifying a clinic, repeatedly, with no partnership involved - worth
+// treating as a funnel, not just a one-off continuity-of-care door.
+// visit_count/last_seen_at (verify_clinic_credentials.js) tick up on
+// EVERY pass through that gate, remembered or not, so a clinic that
+// keeps coming back surfaces here regardless of the re-verify window's
+// length. Outreach status/notes are tracked here only - nothing
+// downstream reads them, this is purely a worklist for a human.
+function ShareOutreachTab() {
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [savingId, setSavingId] = useState(null)
+  const STATUS_OPTIONS = ['none','contacted','interested','declined','converted']
+
+  async function load() {
+    setLoading(true)
+    const { data } = await supabase.from('verified_clinics').select('*')
+      .order('visit_count',{ascending:false}).order('last_seen_at',{ascending:false})
+    setRows(data||[])
+    setLoading(false)
+  }
+  useEffect(() => { load() }, [])
+
+  async function updateOutreach(row, patch) {
+    setSavingId(row.id)
+    await supabase.from('verified_clinics').update(patch).eq('id', row.id)
+    setRows(rs => rs.map(r => r.id===row.id ? {...r, ...patch} : r))
+    setSavingId(null)
+  }
+
+  return (
+    <div>
+      <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
+        Every clinic that's come through Medsa Share (/share - upload or download, no partnership), ordered by how often. A clinic that keeps coming back is a real candidate for converting into a full Medsa partner - this is just a worklist, nothing here changes what /share itself does.
+      </div>
+      {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
+      {!loading&&rows.length===0&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>No clinics have used Medsa Share yet.</div>}
+      {!loading&&rows.map(r=>{
+        const name = r.clinic_name_matched_orphf || r.clinic_name_matched_br || r.clinic_name_declared || '(no name on file)'
+        return (
+          <div key={r.id} style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'14px',marginBottom:'10px'}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:'6px',gap:'10px'}}>
+              <div style={{minWidth:0}}>
+                <div style={{fontSize:'13px',fontWeight:600}}>{name}</div>
+                <div style={{fontSize:'11px',color:C.textMuted}}>{r.business_registration_number||r.orphf_registration_code||'—'} · {r.overall_status}{r.contact_verified?' · contact confirmed':''}</div>
+                <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Last seen {r.last_seen_at?new Date(r.last_seen_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'} · first seen {r.first_verified_at?new Date(r.first_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'}</div>
+              </div>
+              <div style={{textAlign:'center',flexShrink:0}}>
+                <div style={{fontSize:'20px',fontWeight:700,color:C.green}}>{r.visit_count||1}</div>
+                <div style={{fontSize:'10px',color:C.textMuted}}>visits</div>
+              </div>
+            </div>
+            <div style={{display:'flex',gap:'8px'}}>
+              <select value={r.outreach_status||'none'} onChange={e=>updateOutreach(r,{outreach_status:e.target.value})} disabled={savingId===r.id} style={{flexShrink:0,border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'7px 10px',fontSize:'12px'}}>
+                {STATUS_OPTIONS.map(s=><option key={s} value={s}>{s}</option>)}
+              </select>
+              <input defaultValue={r.outreach_note||''} onBlur={e=>{ if (e.target.value !== (r.outreach_note||'')) updateOutreach(r,{outreach_note:e.target.value}) }} placeholder="Outreach notes - who contacted, when, response..." style={{flex:1,minWidth:0,border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'7px 10px',fontSize:'12px',boxSizing:'border-box'}}/>
+            </div>
+          </div>
+        )
+      })}
     </div>
   )
 }

@@ -1,5 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
 import crypto from 'crypto'
+import { sendSms, makeVoiceCall } from '../../../lib/sms'
+import { sendEmail } from '../../../lib/email'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
@@ -14,12 +16,18 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.
 // only has one phone field, not a separate mobile/voice distinction, so
 // this is the same number either way, just a different delivery method.
 //
-// Same honest gap as NewPatientScreen's claim-code flow elsewhere in
-// this app: the OTP is generated, hashed, and stored for real - but
-// actual delivery (SMS, voice call, or email) needs a live provider
-// connected, which isn't wired up yet. This returns the code on-screen
-// for now, exactly like the existing claim-code pattern, rather than
-// pretending it was actually sent.
+// Same honest-degrade pattern as everywhere else in this app: actually
+// delivers via Twilio (sendSms/makeVoiceCall) or Resend (sendEmail) once
+// those are connected - devOnlyCode only appears in the response when
+// real delivery did NOT happen, so this stops showing the code on
+// screen the moment a real provider is wired up, same as the existing
+// claim-code pattern elsewhere.
+function toE164HK(raw) {
+  const digits = raw.replace(/\D/g, '')
+  if (digits.startsWith('852')) return `+${digits}`
+  if (digits.length === 8) return `+852${digits}`
+  return raw.startsWith('+') ? raw : `+${digits}`
+}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
@@ -90,11 +98,19 @@ export default async function handler(req, res) {
   }).eq('id', verifiedClinicId)
   if (otpSaveErr) return res.status(500).json({ status: 'ERROR', message: 'Could not prepare the code - try again.' })
 
+  let delivery = { sent: false }
+  if (channel === 'email') {
+    delivery = await sendEmail({ to: target, subject: 'Your Medsa clinic verification code', html: `<p>Your Medsa clinic verification code is <strong>${code}</strong>. It expires in 10 minutes.</p><p>If you didn't request this, you can ignore this email.</p>` })
+  } else if (channel === 'text') {
+    delivery = await sendSms({ to: toE164HK(target), body: `Your Medsa clinic verification code is ${code}. It expires in 10 minutes.` })
+  } else if (channel === 'call') {
+    delivery = await makeVoiceCall({ to: toE164HK(target), message: `Your Medsa clinic verification code is ${code.split('').join(', ')}.` })
+  }
+
   return res.status(200).json({
     status: 'SENT', channel, target, expiresInMinutes: 10,
-    // Same as the existing claim-code pattern elsewhere in the app -
-    // shown here since no live SMS/voice/email provider is connected
-    // yet, not because this is meant to be visible in a real flow.
-    devOnlyCode: code,
+    // Only shown when delivery genuinely didn't happen - once Twilio/
+    // Resend are actually connected, this stops appearing.
+    ...(delivery.sent ? {} : { devOnlyCode: code }),
   })
 }

@@ -14,8 +14,25 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.
 // in verified_clinics and reused on every future visit without
 // re-checking, until the freshness window expires (licenses can lapse,
 // so "verified" can't mean "verified forever").
+//
+// Shortened from 90 to 30 days per your call. Note this is now separate
+// from outreach tracking below - visit_count/last_seen_at update on
+// EVERY pass through this endpoint, remembered or not, so a frequent
+// clinic surfaces in the outreach list regardless of how long this
+// window is. 30 days just means a repeat clinic re-proves its registry
+// match (and re-confirms contact) more often - a real tradeoff against
+// convenience, not a free win, since a lost/compromised phone stays
+// "trusted" for the length of this window either way.
+const REVERIFY_DAYS = 30
 
-const REVERIFY_DAYS = 90
+async function touchVisit(row) {
+  const { data, error } = await supabase.from('verified_clinics')
+    .update({ visit_count: (row.visit_count || 1) + 1, last_seen_at: new Date().toISOString() })
+    .eq('id', row.id).select().maybeSingle()
+  // Outreach bookkeeping only - never block the real verification flow
+  // over this failing.
+  return error ? row : data
+}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
@@ -33,12 +50,15 @@ export default async function handler(req, res) {
   // a BRN reused across a different clinic/ORPHF code would silently
   // keep returning the first record's stale orphf_registration_code
   // forever, since upsert-on-BRN never runs while this shortcut fires.
+  let existingBrnRow = null
   if (brn) {
     const { data: existing } = await supabase.from('verified_clinics')
       .select('*').eq('business_registration_number', brn).maybeSingle()
+    existingBrnRow = existing || null
     if (existing && existing.overall_status !== 'unverified' && existing.re_verify_after && new Date(existing.re_verify_after) > new Date()
         && (!orphf || existing.orphf_registration_code === orphf)) {
-      return res.status(200).json({ status: 'REMEMBERED', ...existing })
+      const touched = await touchVisit(existing)
+      return res.status(200).json({ status: 'REMEMBERED', ...touched })
     }
   }
 
@@ -55,7 +75,8 @@ export default async function handler(req, res) {
       .select('*').eq('orphf_registration_code', orphf).is('business_registration_number', null).maybeSingle()
     existingOrphfRow = existing || null
     if (existing && existing.overall_status !== 'unverified' && existing.re_verify_after && new Date(existing.re_verify_after) > new Date()) {
-      return res.status(200).json({ status: 'REMEMBERED', ...existing })
+      const touched = await touchVisit(existing)
+      return res.status(200).json({ status: 'REMEMBERED', ...touched })
     }
   }
 
@@ -105,6 +126,10 @@ export default async function handler(req, res) {
   const now = new Date()
   const reVerifyAfter = new Date(now.getTime() + REVERIFY_DAYS*24*60*60*1000)
 
+  // Outreach tracking: carry the prior visit_count forward on a repeat
+  // clinic instead of resetting it every time this endpoint actually
+  // runs a fresh check (expired window, or first visit ever).
+  const priorRow = brn ? existingBrnRow : existingOrphfRow
   const record = {
     business_registration_number: brn, orphf_registration_code: orphf,
     clinic_name_declared: clinicNameDeclared || null,
@@ -112,6 +137,7 @@ export default async function handler(req, res) {
     br_status: brStatus, orphf_status: orphfStatus, overall_status: overallStatus,
     first_verified_at: now.toISOString(), last_checked_at: now.toISOString(),
     re_verify_after: reVerifyAfter.toISOString(), raw_br_response: brRaw,
+    visit_count: (priorRow?.visit_count || 0) + 1, last_seen_at: now.toISOString(),
   }
 
   // Real bug found live-testing: this used to also write
