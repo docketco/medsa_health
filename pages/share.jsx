@@ -144,18 +144,30 @@ export default function SharePage() {
   // use (medical_record_attachments + patient-uploaded-records) so it
   // actually shows up under the patient's own Records -> Upload tab,
   // tagged unverified same as every other externally-sourced document.
+  //
+  // Security fix: label with the registry-CONFIRMED name when there is
+  // one, never the self-typed clinicName - anyone who passes the registry
+  // check could otherwise type any display name they want (e.g. a
+  // different, more trusted-sounding clinic) and have it shown to the
+  // patient as the source, even though only the registration number was
+  // actually verified, not the name typed above it.
+  function verifiedClinicName() {
+    return verificationResult?.clinic_name_matched_orphf || verificationResult?.clinic_name_matched_br || null
+  }
+
   async function completeUpload(patient) {
     setStage('upload_syncing')
+    const displayName = verifiedClinicName() || clinicName
     const path = `${patient.medsa_id || patient.id}/${Date.now()}-${file.name}`
     const { error: upErr } = await supabase.storage.from('patient-uploaded-records').upload(path, file)
     if (upErr) { setError(upErr.message); setStage('error'); return }
     const { error: attErr } = await supabase.from('medical_record_attachments').insert({
       patient_id: patient.id, category: 'other', file_url: path,
-      file_name: `${clinicName}: ${file.name}`, verification_status: 'unverified',
+      file_name: `${displayName}: ${file.name}`, verification_status: 'unverified',
     })
     if (attErr) { setError(attErr.message); setStage('error'); return }
     await supabase.from('external_share_requests').insert({
-      patient_id: patient.id, direction: 'upload', clinic_name: clinicName, clinic_registration_number: clinicRegNumber || businessRegNumber,
+      patient_id: patient.id, direction: 'upload', clinic_name: displayName, clinic_registration_number: clinicRegNumber || businessRegNumber,
       status: 'fulfilled', uploaded_file_url: path, uploaded_file_name: file.name,
       responded_at: new Date().toISOString(), expires_at: new Date(Date.now() + 24*60*60*1000).toISOString(),
     })
@@ -180,7 +192,7 @@ export default function SharePage() {
       await completeUpload(patient)
     } else {
       const { data: req, error: insErr } = await supabase.from('external_share_requests').insert({
-        patient_id: patient.id, direction: 'download', clinic_name: clinicName, clinic_registration_number: clinicRegNumber || businessRegNumber,
+        patient_id: patient.id, direction: 'download', clinic_name: verifiedClinicName() || clinicName, clinic_registration_number: clinicRegNumber || businessRegNumber,
         status: 'pending', expires_at: new Date(Date.now() + 30*60*1000).toISOString(),
       }).select('id').maybeSingle()
       if (insErr || !req) { setError(insErr?.message || 'Could not create the request.'); setStage('error'); return }
@@ -213,8 +225,10 @@ export default function SharePage() {
           <div style={{fontSize:'17px',fontWeight:700,marginBottom:'6px'}}>Medsa Share</div>
           <div style={{fontSize:'13px',color:C.textSub,marginBottom:'18px'}}>For a clinic not using Medsa. Verify your clinic before sending or requesting patient data.</div>
           <input value={clinicName} onChange={e=>setClinicName(e.target.value)} placeholder="Clinic name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'10px'}}/>
-          <input value={clinicRegNumber} onChange={e=>setClinicRegNumber(e.target.value)} placeholder="ORPHF licence/exemption code (e.g. CE000001)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'10px'}}/>
-          <input value={businessRegNumber} onChange={e=>setBusinessRegNumber(e.target.value)} placeholder="Business Registration Number (e.g. C1572528)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
+          <input value={clinicRegNumber} onChange={e=>setClinicRegNumber(e.target.value)} placeholder="ORPHF licence/exemption code (e.g. CE000001)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px'}}>or</div>
+          <input value={businessRegNumber} onChange={e=>setBusinessRegNumber(e.target.value)} placeholder="Business Registration Number (e.g. C1572528)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'14px'}}>Only one of these two is required - fill in whichever one you actually have.</div>
           {gateError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{gateError}</div>}
           <button onClick={handleGateSubmit} disabled={verifying} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:verifying?'default':'pointer',opacity:verifying?0.7:1}}>{verifying?'Verifying...':'Continue'}</button>
         </>}
