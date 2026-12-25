@@ -33,5 +33,13 @@ export function middleware(req) {
 }
 
 export const config = {
-  matcher: ['/csv-import', '/import-doctors-csv', '/directory-import', '/seed-osm-clinics', '/medsa-admin', '/insurer-plans', '/institution', '/api/admin/:path*'],
+  // /institution deliberately excluded - it's been archived to a static
+  // "no longer in use" notice (pages/institution.jsx), the same as
+  // /insurer-signup, /claim-submit and /claim-review, none of which are
+  // gated either. It used to be a real admin surface (a big-hospital ops
+  // console) before that archival, which is why it was ever added here -
+  // left in the matcher by oversight afterward, gating a harmless static
+  // page behind a confusing raw 401 instead of the same plain notice its
+  // sibling retired pages show.
+  matcher: ['/csv-import', '/import-doctors-csv', '/directory-import', '/seed-osm-clinics', '/medsa-admin', '/insurer-plans', '/api/admin/:path*'],
 }
