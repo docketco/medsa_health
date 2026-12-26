@@ -35,6 +35,13 @@ export default async function handler(req, res) {
     if (request.status === 'verified' && request.created_clinic_account_id) {
       return res.status(409).json({ status: 'ERROR', message: 'This request already has an account.' })
     }
+    // Per your call: approving without having marked contacted first
+    // meant the call to the independently-found number was skippable
+    // in practice, not just in the UI - enforced here too, not only by
+    // hiding the button client-side.
+    if (request.status !== 'contacted') {
+      return res.status(400).json({ status: 'ERROR', message: 'Mark this request as contacted first - that call is the actual verification step.' })
+    }
     const identifier = (loginIdentifier || request.email).trim().toLowerCase()
     const channel = identifier.includes('@') ? 'email' : 'phone'
 
@@ -48,7 +55,7 @@ export default async function handler(req, res) {
     // just by a human instead of an API.
     const now = new Date().toISOString()
     const { data: clinic, error: clinicErr } = await supabase.from('verified_clinics').insert({
-      business_registration_number: null, orphf_registration_code: request.license_number || null,
+      business_registration_number: null, orphf_registration_code: null,
       clinic_name_declared: request.clinic_name, clinic_name_matched_orphf: request.clinic_name,
       br_status: 'unchecked', orphf_status: 'unchecked', overall_status: 'verified',
       first_verified_at: now, last_checked_at: now, re_verify_after: new Date(Date.now() + 30*24*60*60*1000).toISOString(),

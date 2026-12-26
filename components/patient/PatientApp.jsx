@@ -576,7 +576,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
       loadDoctorMessages(), loadQueueStatus(), loadCarousel(),
       loadHomeAccessRequests(homePatientId), loadPendingGuardianRequests(patient?.id),
       loadInquiryMessageSummary(homePatientId), loadNextCalendarEvent(), loadHomeNotices(),
-      loadDismissedAlertKeys(), loadBumpDueDate(), onRefreshData?.(),
+      loadDismissedAlertKeys(), loadBumpDueDate(), loadRecentShareUploads(homePatientId), onRefreshData?.(),
     ])
   }
 
@@ -629,6 +629,22 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
     setHomeAccessRequestsLoading(false)
   }
   useEffect(() => { loadHomeAccessRequests(homePatientId) }, [homePatientId])
+
+  // Real request: a file a clinic sends in via /share (Medsa Share) used
+  // to land silently under Uploads with nothing telling the patient it
+  // had even arrived - same 14-day recency window as the claim alert
+  // above, sourced from the same external_share_requests row /share
+  // itself writes on a successful upload.
+  const [recentShareUploads, setRecentShareUploads] = useState([])
+  async function loadRecentShareUploads(patientRowId) {
+    if (!patientRowId) { setRecentShareUploads([]); return }
+    const cutoff = new Date(Date.now() - 14*24*60*60*1000).toISOString()
+    const { data } = await supabase.from('external_share_requests').select('*')
+      .eq('patient_id', patientRowId).eq('direction', 'upload').eq('status', 'fulfilled')
+      .gte('responded_at', cutoff).order('responded_at', { ascending: false })
+    setRecentShareUploads(data || [])
+  }
+  useEffect(() => { loadRecentShareUploads(homePatientId) }, [homePatientId])
 
   async function handleHomeAccessDecision(req, approve) {
     // Real gap found live-testing: approving this request only ever
@@ -1187,6 +1203,15 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
               : p.status==='active'
                 ? (isEn?`${p.plan_name} is now on file.`:`${p.plan_name}已記錄在案。`)
                 : (isEn?`${p.plan_name} - your agent will be in touch to arrange payment.`:`${p.plan_name} - 您的代理將聯絡您安排付款。`),
+          }))
+          // Real gap this closes: a file a clinic sent via /share landed
+          // silently under Uploads with no signal anywhere that it had
+          // arrived - see recentShareUploads above.
+          recentShareUploads.forEach(u => realAlerts.push({
+            key:`shareupload:${u.id}`,
+            dot:themeAccent,
+            title: isEn?`${u.clinic_name||'A clinic'} sent a new file`:`${u.clinic_name||'診所'}傳送了新文件`,
+            body: isEn?'Now under Uploads in your records.':'已存放在您記錄中的「上傳」。',
           }))
           // Admin-authored general advisories - see homeNotices above.
           homeNotices.forEach(n => realAlerts.push({

@@ -98,8 +98,7 @@ export default function SharePage() {
   // call. No account, no upload/download here - a human independently
   // looks the clinic up and calls the number THEY find (not this form's
   // phone field) before anything is created.
-  const [manualForm, setManualForm] = useState({ clinicName:'', phone:'', address:'', email:'', licenseNumber:'' })
-  const [manualFile, setManualFile] = useState(null)
+  const [manualForm, setManualForm] = useState({ clinicName:'', phone:'', address:'', email:'' })
   const [manualSubmitting, setManualSubmitting] = useState(false)
   const [manualSubmitError, setManualSubmitError] = useState(null)
 
@@ -219,16 +218,9 @@ export default function SharePage() {
       setManualSubmitError('Clinic name, phone, address, and email are all required.'); return
     }
     setManualSubmitting(true); setManualSubmitError(null)
-    let licensePhotoPath = null
-    if (manualFile) {
-      const path = `${Date.now()}-${manualFile.name}`
-      const { error: upErr } = await supabase.storage.from('clinic-verification-docs').upload(path, manualFile)
-      if (upErr) { setManualSubmitError(upErr.message); setManualSubmitting(false); return }
-      licensePhotoPath = path
-    }
     const res = await fetch('/api/cds/submit_clinic_verification_request', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ clinicName: f.clinicName, phone: f.phone, address: f.address, email: f.email, licenseNumber: f.licenseNumber, licensePhotoPath }),
+      body: JSON.stringify({ clinicName: f.clinicName, phone: f.phone, address: f.address, email: f.email }),
     })
     const result = await res.json()
     setManualSubmitting(false)
@@ -489,10 +481,7 @@ export default function SharePage() {
           <input value={manualForm.clinicName} onChange={e=>setManualForm(f=>({...f,clinicName:e.target.value}))} placeholder="Clinic name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
           <input value={manualForm.phone} onChange={e=>setManualForm(f=>({...f,phone:e.target.value}))} placeholder="Phone number" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
           <input value={manualForm.address} onChange={e=>setManualForm(f=>({...f,address:e.target.value}))} placeholder="Clinic address" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
-          <input value={manualForm.email} onChange={e=>setManualForm(f=>({...f,email:e.target.value}))} placeholder="Email" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
-          <input value={manualForm.licenseNumber} onChange={e=>setManualForm(f=>({...f,licenseNumber:e.target.value}))} placeholder="Licence/registration number (if you have one)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
-          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Photo of your licence (optional):</div>
-          <input type="file" onChange={e=>setManualFile(e.target.files[0])} style={{marginBottom:'14px'}}/>
+          <input value={manualForm.email} onChange={e=>setManualForm(f=>({...f,email:e.target.value}))} placeholder="Email" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
           {manualSubmitError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{manualSubmitError}</div>}
           <button onClick={handleManualRequestSubmit} disabled={manualSubmitting} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:manualSubmitting?'default':'pointer',opacity:manualSubmitting?0.7:1}}>{manualSubmitting?'Submitting...':'Submit'}</button>
         </>}
