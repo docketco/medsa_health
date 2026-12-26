@@ -65,7 +65,7 @@ export default function MedsaAdminPage() {
             neither is core to the insurer/agent/patient bridge this app
             is now scoped to. ConfinementHelpersTab and VerifiedProsTab
             left defined/untouched below (frozen, not deleted). */}
-        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['cardorders','badge','Card Orders'],['shareoutreach','badge','Share Outreach'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
+        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['cardorders','badge','Card Orders'],['shareoutreach','badge','Share Outreach'],['clinicrequests','alert','Clinic Requests'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
           <div key={k} onClick={()=>setTab(k)} style={{position:'relative',flex:1,minWidth:70,padding:'10px',borderRadius:'8px',textAlign:'center',fontSize:'13px',fontWeight:600,cursor:'pointer',background:tab===k?C.green:C.card,color:tab===k?'#fff':C.text,display:'flex',flexDirection:'column',alignItems:'center',gap:'4px'}}>
             {k==='agentverification'&&pendingAgentCount>0&&<span style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{pendingAgentCount}</span>}
             <Icon name={ic} size={18}/>
@@ -87,6 +87,7 @@ export default function MedsaAdminPage() {
       {tab==='scandomains' && <ScanDomainsTab/>}
       {tab==='cardorders' && <CardOrdersTab/>}
       {tab==='shareoutreach' && <ShareOutreachTab/>}
+      {tab==='clinicrequests' && <ClinicVerificationRequestsTab/>}
       {false&&tab==='tpa' && <TpaClinicsTab/>}
       {tab==='apiclients' && <ApiClientsTab/>}
       {tab==='recovery' && <AccountRecoveryTab/>}
@@ -1803,6 +1804,88 @@ function ShareOutreachTab() {
           </div>
         )
       })}
+    </div>
+  )
+}
+
+// The "can't pass the automatic gate" queue, per your call: contact
+// details only, no account and no upload/download until a human here
+// independently looks the clinic up (e.g. its own Google/booking
+// listing) and calls the number found THERE - not request.phone - to
+// confirm it's real, then approves. Approving calls the same
+// create_clinic_account path the self-serve signup uses, so a
+// manually-onboarded clinic works identically afterward.
+function ClinicVerificationRequestsTab() {
+  const [requests, setRequests] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [filter, setFilter] = useState('pending')
+  const [workingId, setWorkingId] = useState(null)
+  const [loginOverride, setLoginOverride] = useState({})
+  const [issued, setIssued] = useState(null)
+  const [docUrls, setDocUrls] = useState({})
+
+  async function load() {
+    setLoading(true)
+    const { data } = await supabase.from('clinic_verification_requests').select('*').order('created_at',{ascending:false})
+    setRequests(data||[])
+    setLoading(false)
+  }
+  useEffect(() => { load() }, [])
+
+  async function act(req, action) {
+    setWorkingId(req.id)
+    const res = await fetch('/api/admin/review_clinic_verification_request', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ action, requestId: req.id, loginIdentifier: loginOverride[req.id] }),
+    })
+    const result = await res.json()
+    setWorkingId(null)
+    if (result.status !== 'OK') { alert(result.message || 'Something went wrong.'); return }
+    if (action === 'approve') setIssued({ requestId: req.id, loginIdentifier: result.loginIdentifier, tempPassword: result.tempPassword })
+    load()
+  }
+
+  async function viewDoc(path) {
+    const res = await fetch('/api/admin/get_clinic_verification_doc_url', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ path }) })
+    const result = await res.json()
+    if (result.status === 'OK') setDocUrls(u => ({ ...u, [path]: result.url }))
+  }
+
+  const filtered = filter==='all' ? requests : requests.filter(r=>r.status===filter)
+
+  return (
+    <div>
+      <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
+        Clinics whose ORPHF/BRN didn't match either imported registry - look the clinic up independently (Google, its booking page) and call the number found THERE, not the phone field below, before approving.
+      </div>
+      <div style={{display:'flex',gap:'8px',marginBottom:'16px'}}>
+        {['pending','contacted','verified','rejected','all'].map(f=>(
+          <div key={f} onClick={()=>setFilter(f)} style={{flex:1,textAlign:'center',padding:'8px',borderRadius:'8px',fontSize:'11px',fontWeight:600,cursor:'pointer',background:filter===f?C.green:C.card,color:filter===f?'#fff':C.text}}>{f}</div>
+        ))}
+      </div>
+      {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
+      {!loading&&filtered.length===0&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>No requests here.</div>}
+      {!loading&&filtered.map(r=>(
+        <div key={r.id} style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'14px',marginBottom:'10px'}}>
+          <div style={{fontSize:'13px',fontWeight:600}}>{r.clinic_name}</div>
+          <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r.phone} · {r.email}</div>
+          <div style={{fontSize:'11px',color:C.textMuted}}>{r.address}</div>
+          {r.license_number && <div style={{fontSize:'11px',color:C.textMuted}}>Licence/reg no.: {r.license_number}</div>}
+          {r.license_photo_path && (docUrls[r.license_photo_path]
+            ? <a href={docUrls[r.license_photo_path]} target="_blank" rel="noreferrer" style={{fontSize:'11px',color:C.green}}>Open licence photo</a>
+            : <div onClick={()=>viewDoc(r.license_photo_path)} style={{fontSize:'11px',color:C.green,cursor:'pointer',textDecoration:'underline'}}>View licence photo</div>)}
+          <div style={{fontSize:'10px',fontWeight:600,marginTop:'6px',color:r.status==='verified'?C.green:r.status==='rejected'?C.red:C.amber}}>{r.status.toUpperCase()} · submitted {new Date(r.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}</div>
+          {issued?.requestId===r.id && <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px 12px',marginTop:'8px',fontSize:'12px'}}>Account created. Login: <strong>{issued.loginIdentifier}</strong> · Temp password: <strong style={{letterSpacing:'0.5px'}}>{issued.tempPassword}</strong> - relay this to them on the call, it's shown once.</div>}
+          {r.status==='pending' || r.status==='contacted' ? <>
+            <input value={loginOverride[r.id] ?? r.email} onChange={e=>setLoginOverride(o=>({...o,[r.id]:e.target.value}))} placeholder="Login email/phone to issue" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'7px 10px',fontSize:'12px',boxSizing:'border-box',marginTop:'10px',marginBottom:'6px'}}/>
+            <div style={{display:'flex',gap:'8px'}}>
+              {r.status==='pending' && <button onClick={()=>act(r,'mark_contacted')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:'#fff',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Mark contacted</button>}
+              <button onClick={()=>act(r,'approve')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve & create account</button>
+              <button onClick={()=>act(r,'reject')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:'#fff',border:`0.5px solid ${C.red}`,color:C.red,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Reject</button>
+            </div>
+          </> : null}
+        </div>
+      ))}
     </div>
   )
 }
