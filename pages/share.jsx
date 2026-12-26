@@ -500,8 +500,17 @@ export default function SharePage() {
         </>}
 
         {stage==='otp_channel_choice' && <>
-          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>Confirm you're from this clinic</div>
-          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px'}}>Choose how to receive a code - sent only to the contact the government registry has on file for this clinic, not anything typed above.</div>
+          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>{otpPurpose==='reverify' ? "Re-confirm it's still you" : "Confirm you're from this clinic"}</div>
+          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px'}}>
+            {/* Real gap you caught: this used to show the exact same
+                generic copy as a first-time signup, even when it popped
+                up mid-session on an already-logged-in account - with
+                zero explanation of why, since reverify can fire from
+                ensureSessionFresh() right before an upload/download, not
+                just at login. */}
+            {otpPurpose==='reverify' && "It's been 6 months since this clinic last confirmed its contact with Medsa - re-checked periodically, even for an already-logged-in account, so a stolen password alone can never be enough on its own. "}
+            Choose how to receive a code - sent only to the contact the government registry has on file for this clinic, not anything typed above.
+          </div>
           <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
             {otpChannels.includes('call')&&<button onClick={()=>handleChooseChannel('call')} disabled={otpSending} style={{width:'100%',padding:'14px',background:C.card,border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',textAlign:'left'}}>Phone call</button>}
             {otpChannels.includes('text')&&<button onClick={()=>handleChooseChannel('text')} disabled={otpSending} style={{width:'100%',padding:'14px',background:C.card,border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',textAlign:'left'}}>Text message</button>}
