@@ -1788,7 +1788,7 @@ function ShareOutreachTab() {
                 <div style={{fontSize:'13px',fontWeight:600}}>{name}</div>
                 <div style={{fontSize:'11px',color:C.textMuted}}>{r.business_registration_number||r.orphf_registration_code||'—'} · {r.overall_status}{r.contact_verified?' · contact confirmed':''}</div>
                 <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Last seen {r.last_seen_at?new Date(r.last_seen_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'} · first seen {r.first_verified_at?new Date(r.first_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'}</div>
-                {r._presence && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r._presence.present} of {r._presence.total} share requests (uploads/downloads) had the patient physically present (QR scan, not typed ID) - a different count from "visits" at right, which is registry-gate passes, not individual requests</div>}
+                {r._presence && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r._presence.present} of {r._presence.total} uploads/downloads had the patient scan their own QR code in person (rather than staff typing in an ID)</div>}
               </div>
               <div style={{textAlign:'center',flexShrink:0}}>
                 <div style={{fontSize:'20px',fontWeight:700,color:C.green}}>{r.visit_count||1}</div>
@@ -1862,6 +1862,16 @@ function ClinicVerificationRequestsTab() {
           <div key={f} onClick={()=>setFilter(f)} style={{flex:1,textAlign:'center',padding:'8px',borderRadius:'8px',fontSize:'11px',fontWeight:600,cursor:'pointer',background:filter===f?C.green:C.card,color:filter===f?'#fff':C.text}}>{f}</div>
         ))}
       </div>
+      {/* Real bug you caught: this used to render inside the row itself,
+          which vanished the instant Approve succeeded, since approving
+          flips status to 'verified' - no longer part of the 'open' tab
+          filter above - taking the one-time password display with it
+          before you could even read it. A persistent banner here isn't
+          tied to any row's visibility, so it survives that transition. */}
+      {issued && <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'10px',padding:'12px 14px',marginBottom:'16px',fontSize:'12px',display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:'10px'}}>
+        <div>Account created. Login: <strong>{issued.loginIdentifier}</strong> · Temp password: <strong style={{letterSpacing:'0.5px'}}>{issued.tempPassword}</strong> - relay this to them on the call, it's shown once.</div>
+        <span onClick={()=>setIssued(null)} style={{cursor:'pointer',color:C.textMuted,flexShrink:0}}>✕</span>
+      </div>}
       {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
       {!loading&&filtered.length===0&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>No requests here.</div>}
       {!loading&&filtered.map(r=>(
@@ -1870,7 +1880,6 @@ function ClinicVerificationRequestsTab() {
           <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r.phone} · {r.email}</div>
           <div style={{fontSize:'11px',color:C.textMuted}}>{r.address}</div>
           <div style={{fontSize:'10px',fontWeight:600,marginTop:'6px',color:r.status==='verified'?C.green:r.status==='rejected'?C.red:C.amber}}>{r.status.toUpperCase()} · submitted {new Date(r.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}</div>
-          {issued?.requestId===r.id && <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px 12px',marginTop:'8px',fontSize:'12px'}}>Account created. Login: <strong>{issued.loginIdentifier}</strong> · Temp password: <strong style={{letterSpacing:'0.5px'}}>{issued.tempPassword}</strong> - relay this to them on the call, it's shown once.</div>}
           {r.status==='pending' || r.status==='contacted' ? <>
             {r.status==='contacted' && <input value={loginOverride[r.id] ?? r.email} onChange={e=>setLoginOverride(o=>({...o,[r.id]:e.target.value}))} placeholder="Login email/phone to issue" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'7px 10px',fontSize:'12px',boxSizing:'border-box',marginTop:'10px',marginBottom:'6px'}}/>}
             <div style={{display:'flex',gap:'8px',marginTop:r.status==='pending'?'10px':0}}>

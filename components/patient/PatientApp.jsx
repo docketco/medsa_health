@@ -21,6 +21,52 @@ import PlanDetailPage from './PlanDetailFlow'
 // 30+ separate components.
 const ThemeContext = createContext({ accent: C.green, accentMid: C.greenMid, accentLight: C.greenLight, accentXLight: C.greenXLight })
 
+// ── PUSH NOTIFICATIONS ──────────────────────────────────────────────────
+// Real platform limit, not a bug: iOS only lets a web app receive push
+// notifications once it's been added to the Home Screen (standalone
+// display mode), iOS 16.4+ - a normal Safari tab can never get
+// permission no matter what's asked. Android/Chrome has no such
+// requirement. isIos/isStandalone below decide which path to offer.
+function isIosDevice() {
+  return typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test(navigator.userAgent)
+}
+function isStandaloneDisplay() {
+  if (typeof window === 'undefined') return false
+  return window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator.standalone === true
+}
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const raw = typeof window !== 'undefined' ? window.atob(base64) : ''
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)))
+}
+// Returns 'granted'|'denied'|'needs-install'|'unsupported'|'error' so the
+// caller can show the right message without duplicating this logic.
+async function enablePushNotifications(patientId) {
+  if (typeof window === 'undefined' || !('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) return 'unsupported'
+  if (isIosDevice() && !isStandaloneDisplay()) return 'needs-install'
+  try {
+    const permission = await Notification.requestPermission()
+    if (permission !== 'granted') return permission
+    const reg = await navigator.serviceWorker.register('/sw.js')
+    await navigator.serviceWorker.ready
+    const existing = await reg.pushManager.getSubscription()
+    const sub = existing || await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY),
+    })
+    const json = sub.toJSON()
+    if (patientId && json.endpoint) {
+      await supabase.from('push_subscriptions').upsert({
+        patient_id: patientId, endpoint: json.endpoint, p256dh: json.keys.p256dh, auth: json.keys.auth, user_agent: navigator.userAgent,
+      }, { onConflict: 'patient_id,endpoint' })
+    }
+    return 'granted'
+  } catch (e) {
+    return 'error'
+  }
+}
+
 // ── TRADITIONAL → SIMPLIFIED CHINESE CONVERSION ─────────────────────────────
 // Every Chinese string in this file is already written in Traditional
 // Chinese (the correct written register - not spoken Cantonese slang).
@@ -580,6 +626,29 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
     setDismissedAlertKeys(prev => new Set(prev).add(key))
     if (patient?.id) await supabase.from('patient_alert_dismissals').insert({ patient_id: patient.id, alert_key: key })
   }
+  // Real request: alerts (e.g. a clinic's Share upload) only ever showed
+  // up if the app/tab was already open - nothing reached the patient's
+  // phone itself. pushBannerState: 'offer' (not yet asked and not
+  // dismissed) | 'needs-install' (iOS, not added to Home Screen yet) |
+  // 'done' (granted, denied, unsupported, or dismissed - nothing more to
+  // offer). Dismissal is a local flag, not DB-backed like alert
+  // dismissals - this is a one-time UI nudge, not per-item state.
+  const [pushBannerState, setPushBannerState] = useState('hidden')
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) { setPushBannerState('hidden'); return }
+    if (Notification.permission !== 'default') { setPushBannerState('hidden'); return }
+    if (window.localStorage.getItem('medsa_push_banner_dismissed') === '1') { setPushBannerState('hidden'); return }
+    setPushBannerState('offer')
+  }, [])
+  function dismissPushBanner() {
+    if (typeof window !== 'undefined') window.localStorage.setItem('medsa_push_banner_dismissed', '1')
+    setPushBannerState('hidden')
+  }
+  async function handleEnablePush() {
+    const result = await enablePushNotifications(patient?.id)
+    if (result === 'needs-install') { setPushBannerState('needs-install'); return }
+    dismissPushBanner()
+  }
   // Real request: the weekly size-comparison card was buried inside
   // Account Settings → Medsa Bump, so opening the app never actually
   // showed it - same fetch-your-own-data pattern as nextCalendarEvent above,
@@ -1025,6 +1094,22 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
           {manualRefreshing?(isEn?'Refreshing…':'刷新中…'):(isEn?'Refresh':'刷新')}
         </div>
       </div>
+
+      {pushBannerState==='offer' && (
+        <div style={{margin:'0 16px 12px',background:themeAccentXLight,border:`0.5px solid ${themeAccentLight}`,borderRadius:'12px',padding:'12px 14px',display:'flex',justifyContent:'space-between',alignItems:'center',gap:'10px'}}>
+          <div style={{fontSize:'12px',color:C.text,flex:1}}>{isEn?'Get notified the moment a clinic sends a file - even when the app is closed.':'診所傳送文件時即時通知您 - 即使應用程式已關閉。'}</div>
+          <div style={{display:'flex',gap:'6px',flexShrink:0}}>
+            <button onClick={handleEnablePush} style={{padding:'6px 10px',background:themeAccent,color:'#fff',border:'none',borderRadius:'8px',fontSize:'11px',fontWeight:600,cursor:'pointer'}}>{isEn?'Enable':'開啟'}</button>
+            <span onClick={dismissPushBanner} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',padding:'6px 2px'}}>✕</span>
+          </div>
+        </div>
+      )}
+      {pushBannerState==='needs-install' && (
+        <div style={{margin:'0 16px 12px',background:themeAccentXLight,border:`0.5px solid ${themeAccentLight}`,borderRadius:'12px',padding:'12px 14px'}}>
+          <div style={{fontSize:'12px',color:C.text,marginBottom:'8px'}}>{isEn?'On iPhone, notifications only work once Medsa is added to your Home Screen: open the Share icon in Safari, then "Add to Home Screen" - then come back here and tap Enable again.':'在iPhone上，必須先將Medsa加到主畫面才能接收通知：在Safari點選「分享」圖示，然後「加入主畫面」，再回來點選開啟。'}</div>
+          <span onClick={dismissPushBanner} style={{fontSize:'11px',color:themeAccent,cursor:'pointer',fontWeight:600}}>{isEn?'Got it':'知道了'}</span>
+        </div>
+      )}
 
       <div style={{padding:'0 16px'}}>
         <AdultTransferBanner isEn={isEn} patient={patient} onPatientUpdated={onPatientUpdated} onSwitchToPatient={onSwitchToPatient}/>
@@ -12970,6 +13055,14 @@ export default function PatientApp({ liveData={} }) {
     // etc.) switch from green to pink while Bump is active - they all read
     // this via useContext(ThemeContext) instead of C.green directly.
     <ThemeContext.Provider value={{accent:themeAccent, accentMid:themeAccentMid, accentLight:themeAccentLight, accentXLight:themeAccentXLight}}>
+    <Head>
+      {/* Lets a patient "Add to Home Screen" as a real standalone app
+          (name/icon/theme color), and is the iOS prerequisite for push
+          notifications below - see enablePushNotifications's comment. */}
+      <link rel="manifest" href="/manifest.json"/>
+      <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png"/>
+      <meta name="theme-color" content="#006241"/>
+    </Head>
     <div style={{display:'flex',flexDirection:'column',height:'100vh',overflow:'hidden',maxWidth:'440px',margin:'0 auto',background:C.beige}}>
       <style>{`@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}}`}</style>
       {autoPurchaseNotice&&<div onClick={()=>setAutoPurchaseNotice(null)} style={{padding:'10px 16px',fontSize:'12px',lineHeight:1.5,textAlign:'center',cursor:'pointer',background:autoPurchaseNotice.ok?themeAccentXLight:C.redLight,color:autoPurchaseNotice.ok?themeAccent:C.red}}>{autoPurchaseNotice.text}</div>}

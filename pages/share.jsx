@@ -369,6 +369,13 @@ export default function SharePage() {
       responded_at: new Date().toISOString(), expires_at: new Date(Date.now() + 24*60*60*1000).toISOString(),
       patient_present: patientPresent,
     })
+    // Best-effort, never blocks completing the upload on the clinic's
+    // screen - VAPID_PRIVATE_KEY is server-only, so this has to be a
+    // separate call rather than something done from here directly.
+    fetch('/api/patient/notify_share_upload', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ patientId: patient.id, clinicName: displayName }),
+    }).catch(()=>{})
     setStage('upload_done')
   }
 
@@ -493,8 +500,17 @@ export default function SharePage() {
         </>}
 
         {stage==='otp_channel_choice' && <>
-          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>Confirm you're from this clinic</div>
-          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px'}}>Choose how to receive a code - sent only to the contact the government registry has on file for this clinic, not anything typed above.</div>
+          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>{otpPurpose==='reverify' ? "Re-confirm it's still you" : "Confirm you're from this clinic"}</div>
+          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px'}}>
+            {/* Real gap you caught: this used to show the exact same
+                generic copy as a first-time signup, even when it popped
+                up mid-session on an already-logged-in account - with
+                zero explanation of why, since reverify can fire from
+                ensureSessionFresh() right before an upload/download, not
+                just at login. */}
+            {otpPurpose==='reverify' && "It's been 6 months since this clinic last confirmed its contact with Medsa - re-checked periodically, even for an already-logged-in account, so a stolen password alone can never be enough on its own. "}
+            Choose how to receive a code - sent only to the contact the government registry has on file for this clinic, not anything typed above.
+          </div>
           <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
             {otpChannels.includes('call')&&<button onClick={()=>handleChooseChannel('call')} disabled={otpSending} style={{width:'100%',padding:'14px',background:C.card,border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',textAlign:'left'}}>Phone call</button>}
             {otpChannels.includes('text')&&<button onClick={()=>handleChooseChannel('text')} disabled={otpSending} style={{width:'100%',padding:'14px',background:C.card,border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',textAlign:'left'}}>Text message</button>}
