@@ -369,6 +369,13 @@ export default function SharePage() {
       responded_at: new Date().toISOString(), expires_at: new Date(Date.now() + 24*60*60*1000).toISOString(),
       patient_present: patientPresent,
     })
+    // Best-effort, never blocks completing the upload on the clinic's
+    // screen - VAPID_PRIVATE_KEY is server-only, so this has to be a
+    // separate call rather than something done from here directly.
+    fetch('/api/patient/notify_share_upload', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ patientId: patient.id, clinicName: displayName }),
+    }).catch(()=>{})
     setStage('upload_done')
   }
 
