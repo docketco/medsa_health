@@ -508,7 +508,7 @@ export default function SharePage() {
                 zero explanation of why, since reverify can fire from
                 ensureSessionFresh() right before an upload/download, not
                 just at login. */}
-            {otpPurpose==='reverify' && "It's been 6 months since this clinic last confirmed its contact with Medsa - re-checked periodically, even for an already-logged-in account, so a stolen password alone can never be enough on its own. "}
+            {otpPurpose==='reverify' && "It's been 30 days since this clinic last confirmed its contact with Medsa - re-checked periodically, even for an already-logged-in account, so a stolen password alone can never be enough on its own. "}
             Choose how to receive a code - sent only to the contact the government registry has on file for this clinic, not anything typed above.
           </div>
           <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>

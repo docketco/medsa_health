@@ -1821,7 +1821,26 @@ function ClinicVerificationRequestsTab() {
   const [filter, setFilter] = useState('open')
   const [workingId, setWorkingId] = useState(null)
   const [loginOverride, setLoginOverride] = useState({})
-  const [issued, setIssued] = useState(null)
+  // Real gap you caught: approve() takes a few seconds (it's 3 sequential
+  // writes - verified_clinics insert, create_clinic_account RPC, request
+  // update) with no visual difference while `disabled` is true, so it was
+  // easy to assume nothing happened and refresh or click away before the
+  // password ever rendered - and since this state lived only in memory,
+  // any refresh/remount lost it for good (the plain-text password is
+  // never stored anywhere, only its hash). Seeding from sessionStorage
+  // and writing back on every change means a refresh mid-flight, or even
+  // right after, still has it.
+  const [issued, setIssuedState] = useState(() => {
+    if (typeof window === 'undefined') return null
+    try { return JSON.parse(sessionStorage.getItem('medsa_admin_issued_password') || 'null') } catch { return null }
+  })
+  function setIssued(value) {
+    setIssuedState(value)
+    try {
+      if (value) sessionStorage.setItem('medsa_admin_issued_password', JSON.stringify(value))
+      else sessionStorage.removeItem('medsa_admin_issued_password')
+    } catch {}
+  }
 
   async function load() {
     setLoading(true)
@@ -1884,9 +1903,9 @@ function ClinicVerificationRequestsTab() {
             {r.status==='contacted' && <input value={loginOverride[r.id] ?? r.email} onChange={e=>setLoginOverride(o=>({...o,[r.id]:e.target.value}))} placeholder="Login email/phone to issue" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'7px 10px',fontSize:'12px',boxSizing:'border-box',marginTop:'10px',marginBottom:'6px'}}/>}
             <div style={{display:'flex',gap:'8px',marginTop:r.status==='pending'?'10px':0}}>
               {r.status==='pending'
-                ? <button onClick={()=>act(r,'mark_contacted')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:C.amber,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Mark contacted</button>
-                : <button onClick={()=>act(r,'approve')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve & create account</button>}
-              <button onClick={()=>act(r,'reject')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:'#fff',border:`0.5px solid ${C.red}`,color:C.red,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Reject</button>
+                ? <button onClick={()=>act(r,'mark_contacted')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:C.amber,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer',opacity:workingId===r.id?0.6:1}}>{workingId===r.id ? 'Marking…' : 'Mark contacted'}</button>
+                : <button onClick={()=>act(r,'approve')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer',opacity:workingId===r.id?0.6:1}}>{workingId===r.id ? 'Creating account…' : 'Approve & create account'}</button>}
+              <button onClick={()=>act(r,'reject')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:'#fff',border:`0.5px solid ${C.red}`,color:C.red,borderRadius:'8px',fontSize:'12px',cursor:'pointer',opacity:workingId===r.id?0.6:1}}>Reject</button>
             </div>
           </> : null}
         </div>
