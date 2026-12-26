@@ -87,7 +87,7 @@ export default async function handler(req, res) {
     if (!loginIdentifier?.trim() || !verifiedClinicId) return res.status(400).json({ status: 'ERROR', message: 'Missing login identifier or clinic id.' })
     const { data: clinic } = await supabase.from('verified_clinics').select(`*, ${CLINIC_FIELDS}`).eq('id', verifiedClinicId).maybeSingle()
     if (!clinic || !recentlyVerified(clinic)) return res.status(403).json({ status: 'ERROR', message: 'Your verification code check has expired - please try again.' })
-    const { data: account } = await supabase.from('clinic_accounts').select('id').eq('login_identifier', loginIdentifier.trim().toLowerCase()).eq('verified_clinic_id', verifiedClinicId).maybeSingle()
+    const { data: account } = await supabase.from('clinic_accounts').select('*').eq('login_identifier', loginIdentifier.trim().toLowerCase()).eq('verified_clinic_id', verifiedClinicId).maybeSingle()
     if (!account) return res.status(404).json({ status: 'ERROR', message: 'Account not found.' })
 
     const token = newSessionToken()
@@ -97,7 +97,7 @@ export default async function handler(req, res) {
       patch.reverify_due_at = new Date(Date.now() + REVERIFY_MONTHS * 30 * 24 * 60 * 60 * 1000).toISOString()
     }
     await supabase.from('clinic_accounts').update(patch).eq('id', account.id)
-    return res.status(200).json({ status: 'LOGGED_IN', sessionToken: token, clinic })
+    return res.status(200).json({ status: 'LOGGED_IN', sessionToken: token, clinic, mustResetPassword: !!account.must_reset_password })
   }
 
   // Checked on page load (to restore a session) and again right before
@@ -116,7 +116,27 @@ export default async function handler(req, res) {
       return res.status(200).json({ status: 'REVERIFY_REQUIRED', verifiedClinicId: account.verified_clinic_id })
     }
     const { data: clinic } = await supabase.from('verified_clinics').select(CLINIC_FIELDS).eq('id', account.verified_clinic_id).maybeSingle()
-    return res.status(200).json({ status: 'OK', verifiedClinicId: account.verified_clinic_id, reverifyDueAt: account.reverify_due_at, clinic })
+    return res.status(200).json({ status: 'OK', verifiedClinicId: account.verified_clinic_id, reverifyDueAt: account.reverify_due_at, clinic, mustResetPassword: !!account.must_reset_password })
+  }
+
+  // Only reachable with a currently-valid session token (just-finished
+  // login/reverify OTP, or an already-restored session) - never re-asks
+  // for the OLD password, since proving the registry contact via OTP is
+  // already strictly stronger than that. Used to clear an admin-issued
+  // temp password on first use (must_reset_password, set by
+  // review_clinic_verification_request.js's approve action) - a
+  // self-serve signup password is never flagged, so this never fires
+  // for one.
+  if (action === 'reset_password') {
+    const { loginIdentifier, sessionToken, newPassword } = req.body
+    if (!loginIdentifier?.trim() || !sessionToken || !newPassword) return res.status(400).json({ status: 'ERROR', message: 'Missing fields.' })
+    const { data: account } = await supabase.from('clinic_accounts').select('id, current_session_token').eq('login_identifier', loginIdentifier.trim().toLowerCase()).maybeSingle()
+    if (!account || !account.current_session_token || account.current_session_token !== hashToken(sessionToken)) {
+      return res.status(401).json({ status: 'ERROR', message: 'Your session has expired - please log in again.' })
+    }
+    const { error: pwErr } = await supabase.rpc('set_clinic_account_password', { p_account_id: account.id, p_password: newPassword })
+    if (pwErr) return res.status(400).json({ status: 'ERROR', message: pwErr.message })
+    return res.status(200).json({ status: 'OK' })
   }
 
   if (action === 'logout') {

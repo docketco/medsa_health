@@ -120,7 +120,7 @@ export default function SharePage() {
         setLoginIdentifier(stored.loginIdentifier)
         setClinicSession({ loginIdentifier: stored.loginIdentifier, verifiedClinicId: result.verifiedClinicId, reverifyDueAt: result.reverifyDueAt })
         setVerificationResult({ id: result.verifiedClinicId, ...result.clinic })
-        setStage('choose')
+        setStage(result.mustResetPassword ? 'force_reset_password' : 'choose')
       } else if (result.status === 'REVERIFY_REQUIRED') {
         await startStepUp(stored.loginIdentifier, result.verifiedClinicId, 'reverify')
       } else {
@@ -265,9 +265,32 @@ export default function SharePage() {
       storeSession(loginIdentifier, finResult.sessionToken)
       setClinicSession({ loginIdentifier, verifiedClinicId: verificationResult.id })
       setVerificationResult(v => ({ ...v, ...finResult.clinic }))
-      setStage('choose')
+      setStage(finResult.mustResetPassword ? 'force_reset_password' : 'choose')
       return
     }
+    setStage('choose')
+  }
+
+  // Only reachable for an admin-issued temp password (never a self-serve
+  // signup one) - gated before 'choose' so a clinic can't upload/download
+  // on the one-time password shown to staff on screen.
+  const [newPassword, setNewPassword] = useState('')
+  const [newPasswordConfirm, setNewPasswordConfirm] = useState('')
+  const [resetPasswordError, setResetPasswordError] = useState(null)
+  const [resettingPassword, setResettingPassword] = useState(false)
+  async function handleForceResetPassword() {
+    if (!newPassword) { setResetPasswordError('A new password is required.'); return }
+    if (newPassword !== newPasswordConfirm) { setResetPasswordError('Passwords do not match.'); return }
+    const stored = loadStoredSession()
+    if (!stored) { setResetPasswordError('Your session has expired - please log in again.'); return }
+    setResettingPassword(true); setResetPasswordError(null)
+    const res = await fetch('/api/cds/clinic_account', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ action: 'reset_password', ...stored, newPassword }),
+    })
+    const result = await res.json()
+    setResettingPassword(false)
+    if (result.status !== 'OK') { setResetPasswordError(result.message || 'Could not set your new password.'); return }
     setStage('choose')
   }
 
@@ -470,6 +493,15 @@ export default function SharePage() {
           <button onClick={handleCreateAccount} disabled={creatingAccount} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:creatingAccount?'default':'pointer',opacity:creatingAccount?0.7:1}}>{creatingAccount?'Creating...':'Create account'}</button>
         </>}
 
+        {stage==='force_reset_password' && <>
+          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>Set your own password</div>
+          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'14px',lineHeight:1.5}}>This account was set up with a one-time password issued by Medsa staff - choose your own before continuing.</div>
+          <input type="password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} placeholder="New password (8+ chars, a number, a capital, a symbol)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input type="password" value={newPasswordConfirm} onChange={e=>setNewPasswordConfirm(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleForceResetPassword()}} placeholder="Confirm new password" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
+          {resetPasswordError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{resetPasswordError}</div>}
+          <button onClick={handleForceResetPassword} disabled={resettingPassword} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:resettingPassword?'default':'pointer',opacity:resettingPassword?0.7:1}}>{resettingPassword?'Saving...':'Set password & continue'}</button>
+        </>}
+
         {stage==='gate' && <>
           <div style={{fontSize:'17px',fontWeight:700,marginBottom:'6px'}}>Verify your clinic</div>
           <div style={{fontSize:'13px',color:C.textSub,marginBottom:'18px'}}>This creates your clinic's account - you'll only need to do this once.</div>
@@ -508,7 +540,7 @@ export default function SharePage() {
                 zero explanation of why, since reverify can fire from
                 ensureSessionFresh() right before an upload/download, not
                 just at login. */}
-            {otpPurpose==='reverify' && "It's been 30 days since this clinic last confirmed its contact with Medsa - re-checked periodically, even for an already-logged-in account, so a stolen password alone can never be enough on its own. "}
+            {otpPurpose==='reverify' && "It's been 6 months since this clinic last confirmed its contact with Medsa - re-checked periodically, even for an already-logged-in account, so a stolen password alone can never be enough on its own. "}
             Choose how to receive a code - sent only to the contact the government registry has on file for this clinic, not anything typed above.
           </div>
           <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
