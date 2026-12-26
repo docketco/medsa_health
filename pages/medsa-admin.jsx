@@ -1818,11 +1818,10 @@ function ShareOutreachTab() {
 function ClinicVerificationRequestsTab() {
   const [requests, setRequests] = useState([])
   const [loading, setLoading] = useState(true)
-  const [filter, setFilter] = useState('pending')
+  const [filter, setFilter] = useState('open')
   const [workingId, setWorkingId] = useState(null)
   const [loginOverride, setLoginOverride] = useState({})
   const [issued, setIssued] = useState(null)
-  const [docUrls, setDocUrls] = useState({})
 
   async function load() {
     setLoading(true)
@@ -1845,21 +1844,21 @@ function ClinicVerificationRequestsTab() {
     load()
   }
 
-  async function viewDoc(path) {
-    const res = await fetch('/api/admin/get_clinic_verification_doc_url', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ path }) })
-    const result = await res.json()
-    if (result.status === 'OK') setDocUrls(u => ({ ...u, [path]: result.url }))
-  }
-
-  const filtered = filter==='all' ? requests : requests.filter(r=>r.status===filter)
+  // Real gap you caught: "pending" and "contacted" used to be separate
+  // tabs, so marking one contacted made it vanish from the Pending view
+  // instead of just updating in place - looked like the request had
+  // disappeared. One "Open" tab covers both now; the status badge and
+  // which button shows (Mark contacted vs. Approve) still track exactly
+  // where each request is.
+  const filtered = filter==='all' ? requests : filter==='open' ? requests.filter(r=>r.status==='pending'||r.status==='contacted') : requests.filter(r=>r.status===filter)
 
   return (
     <div>
       <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
-        Clinics whose ORPHF/BRN didn't match either imported registry - look the clinic up independently (Google, its booking page) and call the number found THERE, not the phone field below, before approving.
+        Clinics whose ORPHF/BRN didn't match either imported registry - look the clinic up independently (Google, its booking page) and call the number found THERE, not the phone field below. Mark contacted once you've made that call - approving is only available after that.
       </div>
       <div style={{display:'flex',gap:'8px',marginBottom:'16px'}}>
-        {['pending','contacted','verified','rejected','all'].map(f=>(
+        {['open','verified','rejected','all'].map(f=>(
           <div key={f} onClick={()=>setFilter(f)} style={{flex:1,textAlign:'center',padding:'8px',borderRadius:'8px',fontSize:'11px',fontWeight:600,cursor:'pointer',background:filter===f?C.green:C.card,color:filter===f?'#fff':C.text}}>{f}</div>
         ))}
       </div>
@@ -1870,17 +1869,14 @@ function ClinicVerificationRequestsTab() {
           <div style={{fontSize:'13px',fontWeight:600}}>{r.clinic_name}</div>
           <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r.phone} · {r.email}</div>
           <div style={{fontSize:'11px',color:C.textMuted}}>{r.address}</div>
-          {r.license_number && <div style={{fontSize:'11px',color:C.textMuted}}>Licence/reg no.: {r.license_number}</div>}
-          {r.license_photo_path && (docUrls[r.license_photo_path]
-            ? <a href={docUrls[r.license_photo_path]} target="_blank" rel="noreferrer" style={{fontSize:'11px',color:C.green}}>Open licence photo</a>
-            : <div onClick={()=>viewDoc(r.license_photo_path)} style={{fontSize:'11px',color:C.green,cursor:'pointer',textDecoration:'underline'}}>View licence photo</div>)}
           <div style={{fontSize:'10px',fontWeight:600,marginTop:'6px',color:r.status==='verified'?C.green:r.status==='rejected'?C.red:C.amber}}>{r.status.toUpperCase()} · submitted {new Date(r.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}</div>
           {issued?.requestId===r.id && <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px 12px',marginTop:'8px',fontSize:'12px'}}>Account created. Login: <strong>{issued.loginIdentifier}</strong> · Temp password: <strong style={{letterSpacing:'0.5px'}}>{issued.tempPassword}</strong> - relay this to them on the call, it's shown once.</div>}
           {r.status==='pending' || r.status==='contacted' ? <>
-            <input value={loginOverride[r.id] ?? r.email} onChange={e=>setLoginOverride(o=>({...o,[r.id]:e.target.value}))} placeholder="Login email/phone to issue" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'7px 10px',fontSize:'12px',boxSizing:'border-box',marginTop:'10px',marginBottom:'6px'}}/>
-            <div style={{display:'flex',gap:'8px'}}>
-              {r.status==='pending' && <button onClick={()=>act(r,'mark_contacted')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:'#fff',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Mark contacted</button>}
-              <button onClick={()=>act(r,'approve')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve & create account</button>
+            {r.status==='contacted' && <input value={loginOverride[r.id] ?? r.email} onChange={e=>setLoginOverride(o=>({...o,[r.id]:e.target.value}))} placeholder="Login email/phone to issue" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'7px 10px',fontSize:'12px',boxSizing:'border-box',marginTop:'10px',marginBottom:'6px'}}/>}
+            <div style={{display:'flex',gap:'8px',marginTop:r.status==='pending'?'10px':0}}>
+              {r.status==='pending'
+                ? <button onClick={()=>act(r,'mark_contacted')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:C.amber,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Mark contacted</button>
+                : <button onClick={()=>act(r,'approve')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve & create account</button>}
               <button onClick={()=>act(r,'reject')} disabled={workingId===r.id} style={{flex:1,padding:'8px',background:'#fff',border:`0.5px solid ${C.red}`,color:C.red,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Reject</button>
             </div>
           </> : null}
