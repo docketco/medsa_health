@@ -1788,7 +1788,7 @@ function ShareOutreachTab() {
                 <div style={{fontSize:'13px',fontWeight:600}}>{name}</div>
                 <div style={{fontSize:'11px',color:C.textMuted}}>{r.business_registration_number||r.orphf_registration_code||'—'} · {r.overall_status}{r.contact_verified?' · contact confirmed':''}</div>
                 <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Last seen {r.last_seen_at?new Date(r.last_seen_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'} · first seen {r.first_verified_at?new Date(r.first_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'}</div>
-                {r._presence && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r._presence.present} of {r._presence.total} visits had the patient physically present (QR scan, not typed ID)</div>}
+                {r._presence && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r._presence.present} of {r._presence.total} share requests (uploads/downloads) had the patient physically present (QR scan, not typed ID) - a different count from "visits" at right, which is registry-gate passes, not individual requests</div>}
               </div>
               <div style={{textAlign:'center',flexShrink:0}}>
                 <div style={{fontSize:'20px',fontWeight:700,color:C.green}}>{r.visit_count||1}</div>

@@ -433,6 +433,68 @@ function PullToRefresh({ onRefresh, children }) {
   )
 }
 
+// Per your call: the single newest alert pops up here, fixed to the
+// top of the screen, instead of only sitting in the Message board list
+// below. Swipe up (or tap ✕) to dismiss - both call the same onDismiss
+// as the board's own ✕, so it's gone from both places at once, for
+// good (patient_alert_dismissals), not just hidden from the bubble.
+// Pointer events (not touch-only) so this also works by mouse-drag on
+// desktop, same as PullToRefresh above already does for its own drag.
+function AlertBubble({ alert, isEn, onDismiss }) {
+  const [dragY, setDragY] = useState(0)
+  const [dragging, setDragging] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+  const startY = useRef(null)
+  const DISMISS_THRESHOLD = 50
+
+  function finishDismiss() {
+    setLeaving(true)
+    setTimeout(() => onDismiss(alert.key), 180)
+  }
+  function onDown(e) {
+    e.stopPropagation()
+    startY.current = e.clientY
+    setDragging(true)
+  }
+  function onMove(e) {
+    if (startY.current === null) return
+    e.stopPropagation()
+    const delta = e.clientY - startY.current
+    if (delta < 0) setDragY(delta)
+  }
+  function onUp(e) {
+    if (startY.current === null) return
+    e.stopPropagation()
+    setDragging(false)
+    startY.current = null
+    if (dragY < -DISMISS_THRESHOLD) finishDismiss()
+    else setDragY(0)
+  }
+
+  return (
+    <div
+      onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+      style={{
+        position:'fixed', top:'max(10px, env(safe-area-inset-top))', left:'12px', right:'12px', maxWidth:'420px', margin:'0 auto', zIndex:260,
+        background:'#fff', borderRadius:'16px', boxShadow:'0 6px 20px rgba(0,0,0,0.2)',
+        padding:'12px 14px', display:'flex', gap:'10px', alignItems:'flex-start',
+        transform:`translateY(${leaving?-130:dragY}px)`,
+        opacity: leaving?0:Math.max(1-Math.abs(Math.min(dragY,0))/150,0.25),
+        transition: dragging?'none':'transform 0.22s ease, opacity 0.22s ease',
+        touchAction:'none', cursor:'grab', userSelect:'none',
+      }}
+    >
+      <div style={{width:8,height:8,borderRadius:'50%',background:alert.dot,marginTop:'5px',flexShrink:0}}/>
+      <div style={{flex:1,minWidth:0}}>
+        <div style={{fontSize:'12px',fontWeight:600}}>{alert.title}</div>
+        <div style={{fontSize:'11px',color:'#666',marginTop:'2px',lineHeight:1.4}}>{alert.body}</div>
+        <div style={{fontSize:'10px',color:'#aaa',marginTop:'4px'}}>{isEn?'Swipe up to dismiss':'向上滑動以關閉'}</div>
+      </div>
+      <span onClick={(e)=>{e.stopPropagation(); finishDismiss()}} style={{fontSize:'12px',color:'#999',cursor:'pointer',flexShrink:0}} title={isEn?'Dismiss':'關閉'}>✕</span>
+    </div>
+  )
+}
+
 function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenShare, onOpenSignUp, emergencyConsented, patient={}, appointments=[], claims=[], onRefreshData, themeAccent=C.green, themeAccentMid=C.greenMid, themeAccentLight=C.greenLight, themeAccentXLight=C.greenXLight, bumpActive=false, onPatientUpdated, onSwitchToPatient }) {
   // Live queue position - reads from the real `clinic_queue` table that
   // ClinicOpsApp writes to on check-in, so this updates the moment front
@@ -867,8 +929,90 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
     return () => { clearInterval(interval); document.removeEventListener('visibilitychange', onVisible) }
   }, [patient?.medsa_id])
 
+  // Lifted out of the Message board's render so the same list can also
+  // drive the top swipe-up bubble below - was an inline IIFE computed
+  // only where the board rendered, which is too late to also show the
+  // newest one up top the moment it appears.
+  const realAlerts = []
+  // Real upcoming appointment reminder - within the next 48 hours,
+  // replacing a hardcoded "Dr Chan, Room 3B" that showed for every
+  // patient regardless of what was actually scheduled.
+  const soonAppt = appointments.find(a => {
+    const t = new Date(a.scheduled_at).getTime()
+    return t > Date.now() && t < Date.now() + 48*60*60*1000 && a.status !== 'cancelled'
+  })
+  if (soonAppt) realAlerts.push({
+    key:`appt:${soonAppt.id}`,
+    dot:'#d4a017',
+    title: isEn?`Reminder: Dr ${soonAppt.doctor_name||'—'} — ${new Date(soonAppt.scheduled_at).toLocaleString('en-HK',{weekday:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Hong_Kong'})}`:`提醒：${soonAppt.doctor_name||'—'}醫生`,
+    body: isEn?`${soonAppt.department||'Clinic'} appointment.`:`${soonAppt.department||'診所'}預約。`,
+  })
+  // Generic calendar-event reminder (used to be MCHC-only, see the
+  // comment on nextCalendarEvent above) - same "upcoming within N
+  // days" shape as the clinic appointment reminder above. Real bug
+  // found reviewing this: it had no lower bound, so an event kept
+  // showing as a "reminder" for days after it had already passed.
+  if (nextCalendarEvent) {
+    const t = new Date(nextCalendarEvent.event_at).getTime()
+    if (t > Date.now() && t - Date.now() < 7*24*60*60*1000) realAlerts.push({
+      key:`calendarevent:${nextCalendarEvent.id}`,
+      dot:C.amber,
+      title: isEn?`${nextCalendarEvent.title} — ${new Date(nextCalendarEvent.event_at).toLocaleString('en-HK',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Hong_Kong'})}`:`${nextCalendarEvent.title} — ${new Date(nextCalendarEvent.event_at).toLocaleString('zh-HK',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Hong_Kong'})}`,
+      body: nextCalendarEvent.note || (isEn?'From your Calendar.':'來自您的日曆。'),
+    })
+  }
+  // Real recently-approved/settled claim, replacing a hardcoded
+  // fake claim number and dollar amount. Only for 14 days after
+  // adjudication, so an old approval doesn't sit here forever.
+  const recentClaim = [...claims].filter(c=>['approved','settled'].includes(c.status)
+      && Date.now() - new Date(c.adjudicated_at||c.submitted_at).getTime() < 14*24*60*60*1000)
+    .sort((a,b)=>new Date(b.adjudicated_at||b.submitted_at)-new Date(a.adjudicated_at||a.submitted_at))[0]
+  if (recentClaim) realAlerts.push({
+    key:`claim:${recentClaim.id}`,
+    dot:themeAccent,
+    title: isEn?'Insurance claim approved':'保險索賠已批准',
+    body: isEn?`Claim ${recentClaim.claim_ref} — HK$${recentClaim.insurer_covered_amount||recentClaim.amount} approved.`:`索賠 ${recentClaim.claim_ref} 已批准。`,
+  })
+  // Real gap this closes: policy approve/decline never showed
+  // here before - see recentPolicyDecisions above.
+  recentPolicyDecisions.forEach(p => realAlerts.push({
+    key:`policy:${p.id}`,
+    dot: p.underwriter_status==='approved'?themeAccent:C.red,
+    title: isEn
+      ? (p.underwriter_status!=='approved'?'Policy declined':p.status==='active'?'Policy active':'Policy approved')
+      : (p.underwriter_status!=='approved'?'保單已被拒絕':p.status==='active'?'保單已生效':'保單已批核'),
+    body: p.underwriter_status!=='approved'
+      ? (isEn?`${p.plan_name}${p.underwriter_decision_reason?` - ${p.underwriter_decision_reason}`:''}`:`${p.plan_name}${p.underwriter_decision_reason?` - ${p.underwriter_decision_reason}`:''}`)
+      : p.status==='active'
+        ? (isEn?`${p.plan_name} is now on file.`:`${p.plan_name}已記錄在案。`)
+        : (isEn?`${p.plan_name} - your agent will be in touch to arrange payment.`:`${p.plan_name} - 您的代理將聯絡您安排付款。`),
+  }))
+  // Real gap this closes: a file a clinic sent via /share landed
+  // silently under Uploads with no signal anywhere that it had
+  // arrived - see recentShareUploads above.
+  recentShareUploads.forEach(u => realAlerts.push({
+    key:`shareupload:${u.id}`,
+    dot:themeAccent,
+    title: isEn?`${u.clinic_name||'A clinic'} sent a new file`:`${u.clinic_name||'診所'}傳送了新文件`,
+    body: isEn?'Now under Uploads in your records.':'已存放在您記錄中的「上傳」。',
+  }))
+  // Admin-authored general advisories - see homeNotices above.
+  homeNotices.forEach(n => realAlerts.push({
+    key:`notice:${n.id}`,
+    dot:C.red,
+    title: isEn?n.title_en:n.title_zh,
+    body: isEn?n.body_en:n.body_zh,
+  }))
+  const activeAlerts = realAlerts.filter(a => !dismissedAlertKeys.has(a.key))
+
   return (
     <PullToRefresh onRefresh={refreshHomeData}>
+    {/* Per your call: the newest alert now also pops up here, at the
+        top of the screen, swipe-up (or tap ✕) to dismiss - same
+        dismissal as the Message board entry below, which still lists
+        everything undismissed, bubble or not. Board's own location is
+        unchanged for now. */}
+    {activeAlerts[0] && <AlertBubble key={activeAlerts[0].key} alert={activeAlerts[0]} isEn={isEn} onDismiss={dismissAlert}/>}
     <div style={{background:C.beige,flex:1,paddingBottom:'20px'}}>
 
       {/* A real, always-visible, clickable refresh - pull-to-refresh is
@@ -1149,79 +1293,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
       <SecLabel>{isEn?'Message board':'訊息板'}</SecLabel>
       <Card>
         <div style={{background:themeAccentXLight,padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,fontSize:'13px',fontWeight:500,color:themeAccent}}>◈ {isEn?'Alerts & updates':'警報與更新'}</div>
-        {(() => {
-          const realAlerts = []
-          // Real upcoming appointment reminder - within the next 48 hours,
-          // replacing a hardcoded "Dr Chan, Room 3B" that showed for every
-          // patient regardless of what was actually scheduled.
-          const soon = appointments.find(a => {
-            const t = new Date(a.scheduled_at).getTime()
-            return t > Date.now() && t < Date.now() + 48*60*60*1000 && a.status !== 'cancelled'
-          })
-          if (soon) realAlerts.push({
-            key:`appt:${soon.id}`,
-            dot:'#d4a017',
-            title: isEn?`Reminder: Dr ${soon.doctor_name||'—'} — ${new Date(soon.scheduled_at).toLocaleString('en-HK',{weekday:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Hong_Kong'})}`:`提醒：${soon.doctor_name||'—'}醫生`,
-            body: isEn?`${soon.department||'Clinic'} appointment.`:`${soon.department||'診所'}預約。`,
-          })
-          // Generic calendar-event reminder (used to be MCHC-only, see the
-          // comment on nextCalendarEvent above) - same "upcoming within N
-          // days" shape as the clinic appointment reminder above. Real bug
-          // found reviewing this: it had no lower bound, so an event kept
-          // showing as a "reminder" for days after it had already passed.
-          if (nextCalendarEvent) {
-            const t = new Date(nextCalendarEvent.event_at).getTime()
-            if (t > Date.now() && t - Date.now() < 7*24*60*60*1000) realAlerts.push({
-              key:`calendarevent:${nextCalendarEvent.id}`,
-              dot:C.amber,
-              title: isEn?`${nextCalendarEvent.title} — ${new Date(nextCalendarEvent.event_at).toLocaleString('en-HK',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Hong_Kong'})}`:`${nextCalendarEvent.title} — ${new Date(nextCalendarEvent.event_at).toLocaleString('zh-HK',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Hong_Kong'})}`,
-              body: nextCalendarEvent.note || (isEn?'From your Calendar.':'來自您的日曆。'),
-            })
-          }
-          // Real recently-approved/settled claim, replacing a hardcoded
-          // fake claim number and dollar amount. Only for 14 days after
-          // adjudication, so an old approval doesn't sit here forever.
-          const recentClaim = [...claims].filter(c=>['approved','settled'].includes(c.status)
-              && Date.now() - new Date(c.adjudicated_at||c.submitted_at).getTime() < 14*24*60*60*1000)
-            .sort((a,b)=>new Date(b.adjudicated_at||b.submitted_at)-new Date(a.adjudicated_at||a.submitted_at))[0]
-          if (recentClaim) realAlerts.push({
-            key:`claim:${recentClaim.id}`,
-            dot:themeAccent,
-            title: isEn?'Insurance claim approved':'保險索賠已批准',
-            body: isEn?`Claim ${recentClaim.claim_ref} — HK$${recentClaim.insurer_covered_amount||recentClaim.amount} approved.`:`索賠 ${recentClaim.claim_ref} 已批准。`,
-          })
-          // Real gap this closes: policy approve/decline never showed
-          // here before - see recentPolicyDecisions above.
-          recentPolicyDecisions.forEach(p => realAlerts.push({
-            key:`policy:${p.id}`,
-            dot: p.underwriter_status==='approved'?themeAccent:C.red,
-            title: isEn
-              ? (p.underwriter_status!=='approved'?'Policy declined':p.status==='active'?'Policy active':'Policy approved')
-              : (p.underwriter_status!=='approved'?'保單已被拒絕':p.status==='active'?'保單已生效':'保單已批核'),
-            body: p.underwriter_status!=='approved'
-              ? (isEn?`${p.plan_name}${p.underwriter_decision_reason?` - ${p.underwriter_decision_reason}`:''}`:`${p.plan_name}${p.underwriter_decision_reason?` - ${p.underwriter_decision_reason}`:''}`)
-              : p.status==='active'
-                ? (isEn?`${p.plan_name} is now on file.`:`${p.plan_name}已記錄在案。`)
-                : (isEn?`${p.plan_name} - your agent will be in touch to arrange payment.`:`${p.plan_name} - 您的代理將聯絡您安排付款。`),
-          }))
-          // Real gap this closes: a file a clinic sent via /share landed
-          // silently under Uploads with no signal anywhere that it had
-          // arrived - see recentShareUploads above.
-          recentShareUploads.forEach(u => realAlerts.push({
-            key:`shareupload:${u.id}`,
-            dot:themeAccent,
-            title: isEn?`${u.clinic_name||'A clinic'} sent a new file`:`${u.clinic_name||'診所'}傳送了新文件`,
-            body: isEn?'Now under Uploads in your records.':'已存放在您記錄中的「上傳」。',
-          }))
-          // Admin-authored general advisories - see homeNotices above.
-          homeNotices.forEach(n => realAlerts.push({
-            key:`notice:${n.id}`,
-            dot:C.red,
-            title: isEn?n.title_en:n.title_zh,
-            body: isEn?n.body_en:n.body_zh,
-          }))
-          return realAlerts.filter(a => !dismissedAlertKeys.has(a.key))
-        })().map((m,i)=>(
+        {activeAlerts.map((m,i)=>(
           <div key={m.key||i} style={{padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,display:'flex',gap:'10px',alignItems:'flex-start'}}>
             <div style={{width:8,height:8,borderRadius:'50%',background:m.dot,marginTop:'5px',flexShrink:0}}/>
             <div style={{flex:1}}><div style={{fontSize:'12px',fontWeight:500}}>{m.title}</div><div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{m.body}</div></div>
