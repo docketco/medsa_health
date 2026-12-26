@@ -49,12 +49,11 @@ function clearStoredSession() {
 }
 
 export default function SharePage() {
-  // start = choose login/signup | login_identity | gate (signup) | blocked
-  // | unverified_name | otp_channel_choice | otp_challenge | create_password
+  // start = choose login/signup | login_identity | gate (signup)
+  // | manual_request | otp_channel_choice | otp_challenge | create_password
   // | logged_out_notice | choose | upload_file | upload_scan | upload_syncing
   // | upload_done | download_scan | download_waiting | download_ready | error
   const [stage, setStage] = useState('loading')
-  const [clinicName, setClinicName] = useState('')
   const [clinicRegNumber, setClinicRegNumber] = useState('')
   const [businessRegNumber, setBusinessRegNumber] = useState('')
   const [gateError, setGateError] = useState(null)
@@ -94,6 +93,15 @@ export default function SharePage() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [creatingAccount, setCreatingAccount] = useState(false)
   const [createAccountError, setCreateAccountError] = useState(null)
+
+  // "Can't pass the check" path - contact collection only, per your
+  // call. No account, no upload/download here - a human independently
+  // looks the clinic up and calls the number THEY find (not this form's
+  // phone field) before anything is created.
+  const [manualForm, setManualForm] = useState({ clinicName:'', phone:'', address:'', email:'', licenseNumber:'' })
+  const [manualFile, setManualFile] = useState(null)
+  const [manualSubmitting, setManualSubmitting] = useState(false)
+  const [manualSubmitError, setManualSubmitError] = useState(null)
 
   // On load: resume an already-valid session straight to the dashboard,
   // route a due reverification into the same OTP flow signup/login use,
@@ -144,10 +152,7 @@ export default function SharePage() {
   // Redesigned per your call: ORPHF/BRN alone is enough to verify
   // eligibility and move straight to OTP - a self-typed clinic name was
   // never used for verification (only the registry's own matched name
-  // is), so asking for it upfront was a redundant extra field. A name is
-  // only ever asked for now in the one case where nothing can be
-  // verified at all and there's genuinely no other way to label the
-  // record (see handleUnverifiedNameSubmit below).
+  // is), so asking for it upfront was a redundant extra field.
   async function handleGateSubmit() {
     if (!clinicRegNumber.trim() && !businessRegNumber.trim()) { setGateError('At least one real registration number (ORPHF or Business Registration) is required to verify eligibility.'); return }
     setGateError(null)
@@ -169,20 +174,15 @@ export default function SharePage() {
     setVerifying(false)
     setNoContactOnFile(false)
 
-    // Per your call: once too many never-matched attempts come through
-    // (verify_clinic_credentials.js tracks the real rate), the
-    // self-declared-name fallback stops being offered at all - this
-    // routes to a human/in-person verification instead.
-    if (result.status === 'BLOCKED') { setStage('blocked'); return }
-
     const realMatch = result.br_status === 'matched' || result.orphf_status === 'matched'
 
     // Nothing matched (or the check itself failed) - there's no verified
-    // name to label the record with, and no registry contact to ever
-    // build an account on. This is the one case that still needs a
-    // self-declared name, with a clear warning, and stays upload-only
-    // (no account, so no download - see 'choose' below).
-    if (!realMatch) { setStage('unverified_name'); return }
+    // name and no registry contact to ever build an account on. Per
+    // your call, this no longer self-declares and proceeds anonymously -
+    // it routes to a contact-collection form instead, and a human
+    // verifies and creates a real account before anything can be
+    // uploaded or downloaded.
+    if (!realMatch) { setStage('manual_request'); return }
 
     // Real gap you caught: this used to skip OTP entirely for 30 days
     // once ANY successful OTP had happened for this registration number -
@@ -213,10 +213,27 @@ export default function SharePage() {
     setStage('choose')
   }
 
-  async function handleUnverifiedNameSubmit() {
-    if (!clinicName.trim()) { setGateError('A clinic name is required so the record can be labeled.'); return }
-    setGateError(null)
-    setStage('choose')
+  async function handleManualRequestSubmit() {
+    const f = manualForm
+    if (!f.clinicName.trim() || !f.phone.trim() || !f.address.trim() || !f.email.trim()) {
+      setManualSubmitError('Clinic name, phone, address, and email are all required.'); return
+    }
+    setManualSubmitting(true); setManualSubmitError(null)
+    let licensePhotoPath = null
+    if (manualFile) {
+      const path = `${Date.now()}-${manualFile.name}`
+      const { error: upErr } = await supabase.storage.from('clinic-verification-docs').upload(path, manualFile)
+      if (upErr) { setManualSubmitError(upErr.message); setManualSubmitting(false); return }
+      licensePhotoPath = path
+    }
+    const res = await fetch('/api/cds/submit_clinic_verification_request', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ clinicName: f.clinicName, phone: f.phone, address: f.address, email: f.email, licenseNumber: f.licenseNumber, licensePhotoPath }),
+    })
+    const result = await res.json()
+    setManualSubmitting(false)
+    if (result.status !== 'SUBMITTED') { setManualSubmitError(result.message || 'Could not submit - please try again.'); return }
+    setStage('manual_request_done')
   }
 
   async function handleChooseChannel(channel) {
@@ -345,7 +362,7 @@ export default function SharePage() {
   // an extra confidence signal, separate from verification_status.
   async function completeUpload(patient, patientPresent) {
     setStage('upload_syncing')
-    const displayName = verifiedClinicName() || clinicName
+    const displayName = verifiedClinicName() || 'Unknown clinic'
     const path = `${patient.medsa_id || patient.id}/${Date.now()}-${file.name}`
     const { error: upErr } = await supabase.storage.from('patient-uploaded-records').upload(path, file)
     if (upErr) { setError(upErr.message); setStage('error'); return }
@@ -381,7 +398,7 @@ export default function SharePage() {
       await completeUpload(patient, true)
     } else {
       const { data: req, error: insErr } = await supabase.from('external_share_requests').insert({
-        patient_id: patient.id, direction: 'download', clinic_name: verifiedClinicName() || clinicName, clinic_registration_number: regNumber(),
+        patient_id: patient.id, direction: 'download', clinic_name: verifiedClinicName() || 'Unknown clinic', clinic_registration_number: regNumber(),
         status: 'pending', expires_at: new Date(Date.now() + 30*60*1000).toISOString(), patient_present: true,
       }).select('id').maybeSingle()
       if (insErr || !req) { setError(insErr?.message || 'Could not create the request.'); setStage('error'); return }
@@ -466,18 +483,24 @@ export default function SharePage() {
           <button onClick={()=>{setStage('start');setGateError(null)}} style={{width:'100%',padding:'10px',background:'none',border:'none',color:C.textSub,fontSize:'12px',cursor:'pointer'}}>Back</button>
         </>}
 
-        {stage==='blocked' && <>
+        {stage==='manual_request' && <>
           <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>We can't verify this automatically</div>
-          <div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#c62828',lineHeight:1.5}}>{'\u26a0'} {verificationResult?.message || "This registration number could not be matched to a real clinic registry, and we're no longer able to let that through automatically."}</div>
-          <div style={{fontSize:'13px',color:C.textSub,lineHeight:1.5}}>Please contact Medsa directly so we can verify your clinic in person.</div>
+          <div style={{background:'#fff3e0',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#e65100',lineHeight:1.5}}>{'\u26a0'} Neither number matched a real registry. Leave your details and Medsa will verify you and set up an account - we don't allow uploads or downloads until that's done.</div>
+          <input value={manualForm.clinicName} onChange={e=>setManualForm(f=>({...f,clinicName:e.target.value}))} placeholder="Clinic name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input value={manualForm.phone} onChange={e=>setManualForm(f=>({...f,phone:e.target.value}))} placeholder="Phone number" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input value={manualForm.address} onChange={e=>setManualForm(f=>({...f,address:e.target.value}))} placeholder="Clinic address" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input value={manualForm.email} onChange={e=>setManualForm(f=>({...f,email:e.target.value}))} placeholder="Email" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input value={manualForm.licenseNumber} onChange={e=>setManualForm(f=>({...f,licenseNumber:e.target.value}))} placeholder="Licence/registration number (if you have one)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Photo of your licence (optional):</div>
+          <input type="file" onChange={e=>setManualFile(e.target.files[0])} style={{marginBottom:'14px'}}/>
+          {manualSubmitError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{manualSubmitError}</div>}
+          <button onClick={handleManualRequestSubmit} disabled={manualSubmitting} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:manualSubmitting?'default':'pointer',opacity:manualSubmitting?0.7:1}}>{manualSubmitting?'Submitting...':'Submit'}</button>
         </>}
 
-        {stage==='unverified_name' && <>
-          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>What's the clinic's name?</div>
-          <div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#c62828'}}>{'\u26a0'} Neither number you entered matched a real registry, so there's no verified name on file to use - this one will be self-declared and shown to the patient as unverified. No account can be created this way, and downloads aren't available without one - you can still upload.</div>
-          <input value={clinicName} onChange={e=>setClinicName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleUnverifiedNameSubmit()}} placeholder="Clinic name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
-          {gateError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{gateError}</div>}
-          <button onClick={handleUnverifiedNameSubmit} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer'}}>Continue</button>
+        {stage==='manual_request_done' && <>
+          <div style={{fontSize:'32px',textAlign:'center',marginBottom:'10px'}}>{'\u2713'}</div>
+          <div style={{fontSize:'15px',fontWeight:700,textAlign:'center',marginBottom:'6px'}}>Request sent</div>
+          <div style={{fontSize:'13px',color:C.textSub,textAlign:'center'}}>Medsa will contact you to verify your clinic and set up an account.</div>
         </>}
 
         {stage==='otp_channel_choice' && <>
