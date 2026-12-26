@@ -4,21 +4,29 @@ import { resolveScannedPatient } from '../lib/scannedPatientCode'
 import C from '../components/shared/colours'
 import QrScanner from '../components/QrScanner'
 
-// medsa.health/share - public, no login required. For a non-Medsa clinic
-// to either send a file into a patient's Medsa record (upload) or request
-// a bundle of the patient's data (download). Registration gate first
-// (clinic proving it's real), THEN choose the action, THEN scan - the
-// scan itself needs to already know what to do with the result the
-// moment it's decoded, so the choice has to come before it, not after.
-// Upload also takes a typed HKID as a fallback to scanning - real gap:
-// results often come back days after the patient's already gone home, so
-// requiring them physically present to scan made the common case
-// impossible. HKID, not Medsa ID, per your call - a clinic sending results
-// days later already has the patient's HKID from their own intake/sample
-// paperwork, and would rarely have bothered asking for a Medsa ID they'd
-// have no other reason to collect. This form only reaches here after the
-// clinic itself has passed the real government-registry check above, so
-// it's not a stranger's form any more by the time this field is reachable.
+// medsa.health/share - public, no Medsa login required (that's the whole
+// point - it's for a clinic that ISN'T on Medsa). For a non-Medsa clinic
+// to either send a file into a patient's Medsa record (upload) or
+// request a bundle of the patient's data (download).
+//
+// Redesigned per your call: a clinic that passes the real registry+OTP
+// gate once now gets a free, persistent clinic_accounts login instead of
+// redoing that gate every visit. This stays low-risk only because it's
+// capped at exactly what the old one-off flow already allowed - upload
+// for a patient who's actually there, or a patient-approved download -
+// nothing more, until a human upgrades them to a real partner (that
+// upgrade path, and the "can't pass the check at all" manual/in-person
+// account-creation path, are both deferred, reminder for later). A
+// password alone never starts a new session - every fresh login still
+// redoes a step-up OTP against the registry's own contact, which is
+// what "logs the other device out" when it happens. Downloads now
+// require being logged in at all - the old anonymous one-off download
+// path is gone, since a patient themselves could be the one testing
+// whether an unaccountable drive-by request works.
+//
+// Upload still has a typed-HKID fallback to scanning (a result that
+// comes back days after the patient's already gone home) - that part
+// is unchanged from before.
 //
 // Scope: this is continuity-of-care only - getting a real document into
 // (or out of) a patient's Medsa record so their other doctors can see it.
@@ -29,8 +37,23 @@ import QrScanner from '../components/QrScanner'
 // directly - Medsa doesn't process out-of-network claims for insurers it
 // has no relationship with (see the matching note in TpaClinicApp.jsx).
 
+const SESSION_KEY = 'medsaShareSession'
+function storeSession(loginIdentifier, sessionToken) {
+  try { localStorage.setItem(SESSION_KEY, JSON.stringify({ loginIdentifier, sessionToken })) } catch (e) {}
+}
+function loadStoredSession() {
+  try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null') } catch (e) { return null }
+}
+function clearStoredSession() {
+  try { localStorage.removeItem(SESSION_KEY) } catch (e) {}
+}
+
 export default function SharePage() {
-  const [stage, setStage] = useState('gate') // gate | unverified_name | otp_channel_choice | otp_challenge | choose | upload_file | upload_scan | upload_syncing | upload_done | download_scan | download_waiting | download_ready | error
+  // start = choose login/signup | login_identity | gate (signup) | blocked
+  // | unverified_name | otp_channel_choice | otp_challenge | create_password
+  // | logged_out_notice | choose | upload_file | upload_scan | upload_syncing
+  // | upload_done | download_scan | download_waiting | download_ready | error
+  const [stage, setStage] = useState('loading')
   const [clinicName, setClinicName] = useState('')
   const [clinicRegNumber, setClinicRegNumber] = useState('')
   const [businessRegNumber, setBusinessRegNumber] = useState('')
@@ -43,26 +66,80 @@ export default function SharePage() {
   const [otpCode, setOtpCode] = useState('')
   const [otpVerifying, setOtpVerifying] = useState(false)
   const [otpVerifyResult, setOtpVerifyResult] = useState(null)
+  // Which flow the OTP challenge is actually for - decides what happens
+  // the moment it comes back VERIFIED (set a password for a brand-new
+  // account, or finish logging an existing one in, same OTP mechanism
+  // either way).
+  const [otpPurpose, setOtpPurpose] = useState(null) // 'signup' | 'login' | 'reverify'
   const [file, setFile] = useState(null)
   const [error, setError] = useState(null)
   const [requestId, setRequestId] = useState(null)
   const [bundledRecords, setBundledRecords] = useState(null)
   const [noContactOnFile, setNoContactOnFile] = useState(false)
-  // Set only once a real registry match's contact was actually confirmed
-  // (a fresh OTP pass, or a REMEMBERED record that was already
-  // contact-verified on a past visit) - per your call, this is what
-  // should actually flip the resulting upload/download from "unverified"
-  // to "verified", not just having gone through the motions of this flow.
   const [contactVerified, setContactVerified] = useState(false)
-  // Real gap: upload used to need the patient physically present with
-  // their QR (a scan is the only thing that ever resolved a patient) -
-  // useless for the common case of results coming back days later, long
-  // after the patient's left. Same resolveScannedPatient lookup, just
-  // fed a typed Medsa ID instead of decoded QR text - never HKID, which
-  // stays something you'd never ask a stranger to type into a form.
   const [typedHkid, setTypedHkid] = useState('')
   const [typedIdError, setTypedIdError] = useState(null)
   const [resolvingTypedId, setResolvingTypedId] = useState(false)
+
+  // Account state - set once logged in (fresh signup, fresh login, or a
+  // resumed still-valid session). null means "no account" - the old
+  // anonymous self-declared-name path for a clinic that never matched a
+  // real registry still works without one, upload-only.
+  const [clinicSession, setClinicSession] = useState(null)
+  const [loginIdentifier, setLoginIdentifier] = useState('')
+  const [loginPassword, setLoginPassword] = useState('')
+  const [loginError, setLoginError] = useState(null)
+  const [loggingIn, setLoggingIn] = useState(false)
+  const [createPassword, setCreatePassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [creatingAccount, setCreatingAccount] = useState(false)
+  const [createAccountError, setCreateAccountError] = useState(null)
+
+  // On load: resume an already-valid session straight to the dashboard,
+  // route a due reverification into the same OTP flow signup/login use,
+  // or explain why a session is no longer valid before sending them back
+  // to start - never silently drop them back to square one with no
+  // explanation, per your call on avoiding confusion.
+  useEffect(() => {
+    const stored = loadStoredSession()
+    if (!stored) { setStage('start'); return }
+    ;(async () => {
+      const res = await fetch('/api/cds/clinic_account', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'session_check', ...stored }),
+      })
+      const result = await res.json()
+      if (result.status === 'OK') {
+        setLoginIdentifier(stored.loginIdentifier)
+        setClinicSession({ loginIdentifier: stored.loginIdentifier, verifiedClinicId: result.verifiedClinicId, reverifyDueAt: result.reverifyDueAt })
+        setVerificationResult({ id: result.verifiedClinicId, ...result.clinic })
+        setStage('choose')
+      } else if (result.status === 'REVERIFY_REQUIRED') {
+        await startStepUp(stored.loginIdentifier, result.verifiedClinicId, 'reverify')
+      } else {
+        clearStoredSession()
+        setStage(result.reason === 'logged_in_elsewhere' ? 'logged_out_notice' : 'start')
+      }
+    })()
+  }, [])
+
+  async function startStepUp(identifier, verifiedClinicId, purpose) {
+    setLoginIdentifier(identifier)
+    setVerificationResult({ id: verifiedClinicId })
+    setOtpPurpose(purpose)
+    const chRes = await fetch('/api/cds/send_clinic_otp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ verifiedClinicId, action: 'list_channels' }),
+    })
+    const chResult = await chRes.json()
+    if (!chResult.channels?.length) {
+      setError("Could not reach this clinic's registry contact to confirm it's you - contact Medsa for help.")
+      setStage('error')
+      return
+    }
+    setOtpChannels(chResult.channels)
+    setStage('otp_channel_choice')
+  }
 
   // Redesigned per your call: ORPHF/BRN alone is enough to verify
   // eligibility and move straight to OTP - a self-typed clinic name was
@@ -101,22 +178,17 @@ export default function SharePage() {
     const realMatch = result.br_status === 'matched' || result.orphf_status === 'matched'
 
     // Nothing matched (or the check itself failed) - there's no verified
-    // name to label the record with, so this is the one case that still
-    // needs a self-declared name, with a clear "this clinic could not be
-    // verified" warning once it's entered. Real security tradeoff, not
-    // hidden: this name is never checked against anything, same honest
-    // gap as the shelved document-upload idea.
+    // name to label the record with, and no registry contact to ever
+    // build an account on. This is the one case that still needs a
+    // self-declared name, with a clear warning, and stays upload-only
+    // (no account, so no download - see 'choose' below).
     if (!realMatch) { setStage('unverified_name'); return }
 
     // Real gap you caught: this used to skip OTP entirely for 30 days
     // once ANY successful OTP had happened for this registration number -
-    // but the registration number is public information, not a secret,
-    // and there's no session/device binding here at all. That meant
-    // anyone who typed the same ORPHF/BRN code - not just whoever
-    // actually passed the OTP - got a free, OTP-less pass for the rest
-    // of the window. "Remembered" now only means "skip re-querying the
-    // external registry APIs" - contact (OTP) is always re-confirmed,
-    // every single visit, no matter how recently it last passed.
+    // but the registration number is public information, not a secret.
+    // Every signup OTP below is the real, mandatory first step toward an
+    // account - never skipped.
     if (result.id) {
       const chRes = await fetch('/api/cds/send_clinic_otp', {
         method: 'POST', headers: {'Content-Type':'application/json'},
@@ -124,18 +196,18 @@ export default function SharePage() {
       })
       const chResult = await chRes.json()
       if (chResult.channels?.length > 0) {
+        setOtpPurpose('signup')
         setOtpChannels(chResult.channels)
         setStage('otp_channel_choice')
         return
       }
       // Matched, but the registry itself has no phone or email on file -
-      // contact verification genuinely isn't possible here, not skipped.
-      // Deliberately NOT offering a self-typed phone/license-upload
-      // fallback here - either one would be just as unprovable as the
-      // registry number alone, re-opening exactly the gap this step
-      // exists to close. The only real fix for a clinic like this is a
-      // human-verified onboarding step (the same shape as /medical-scan's
-      // contracted-institution path), not a form field.
+      // contact verification (and so an account) genuinely isn't
+      // possible here, not skipped. Deliberately NOT offering a
+      // self-typed phone/license-upload fallback here - either one would
+      // be just as unprovable as the registry number alone. The only
+      // real fix for a clinic like this is the deferred manual/in-person
+      // path, not a form field.
       setNoContactOnFile(true)
     }
     setStage('choose')
@@ -169,7 +241,83 @@ export default function SharePage() {
     const result = await res.json()
     setOtpVerifyResult(result)
     setOtpVerifying(false)
-    if (result.status === 'VERIFIED') { setContactVerified(true); setStage('choose') }
+    if (result.status !== 'VERIFIED') return
+    setContactVerified(true)
+
+    if (otpPurpose === 'signup') { setStage('create_password'); return }
+
+    if (otpPurpose === 'login' || otpPurpose === 'reverify') {
+      const finRes = await fetch('/api/cds/clinic_account', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ action: otpPurpose === 'login' ? 'login_finalize' : 'reverify_finalize', loginIdentifier, verifiedClinicId: verificationResult.id }),
+      })
+      const finResult = await finRes.json()
+      if (finResult.status !== 'LOGGED_IN') { setError(finResult.message || 'Could not finish logging in.'); setStage('error'); return }
+      storeSession(loginIdentifier, finResult.sessionToken)
+      setClinicSession({ loginIdentifier, verifiedClinicId: verificationResult.id })
+      setVerificationResult(v => ({ ...v, ...finResult.clinic }))
+      setStage('choose')
+      return
+    }
+    setStage('choose')
+  }
+
+  async function handleLoginSubmit() {
+    if (!loginIdentifier.trim() || !loginPassword) { setLoginError('Email/phone and password are required.'); return }
+    setLoginError(null); setLoggingIn(true)
+    const res = await fetch('/api/cds/clinic_account', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ action: 'login_password', loginIdentifier, password: loginPassword }),
+    })
+    const result = await res.json()
+    setLoggingIn(false)
+    if (result.status !== 'PASSWORD_OK') { setLoginError(result.message || 'Could not log in.'); return }
+    setVerificationResult({ id: result.verifiedClinicId, ...result.clinic })
+    await startStepUp(loginIdentifier, result.verifiedClinicId, 'login')
+  }
+
+  async function handleCreateAccount() {
+    if (!loginIdentifier.trim() || !createPassword) { setCreateAccountError('Email/phone and password are required.'); return }
+    if (createPassword !== confirmPassword) { setCreateAccountError('Passwords do not match.'); return }
+    setCreatingAccount(true); setCreateAccountError(null)
+    const res = await fetch('/api/cds/clinic_account', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        action: 'signup', verifiedClinicId: verificationResult.id, loginIdentifier,
+        loginChannel: loginIdentifier.includes('@') ? 'email' : 'phone', password: createPassword,
+      }),
+    })
+    const result = await res.json()
+    setCreatingAccount(false)
+    if (result.status !== 'CREATED') { setCreateAccountError(result.message || 'Could not create the account.'); return }
+    storeSession(result.loginIdentifier, result.sessionToken)
+    setClinicSession({ loginIdentifier: result.loginIdentifier, verifiedClinicId: verificationResult.id })
+    setVerificationResult(v => ({ ...v, ...result.clinic }))
+    setStage('choose')
+  }
+
+  async function handleLogout() {
+    const stored = loadStoredSession()
+    if (stored) await fetch('/api/cds/clinic_account', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action: 'logout', ...stored }) }).catch(()=>{})
+    clearStoredSession()
+    setClinicSession(null)
+    setStage('start')
+  }
+
+  // Re-checked right before any upload/download, never just trusted from
+  // page load - a login elsewhere, or a reverify window passing, needs to
+  // interrupt here, not silently let a stale session through.
+  async function ensureSessionFresh() {
+    if (!clinicSession) return true
+    const stored = loadStoredSession()
+    if (!stored) { setStage('logged_out_notice'); return false }
+    const res = await fetch('/api/cds/clinic_account', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action: 'session_check', ...stored }) })
+    const result = await res.json()
+    if (result.status === 'OK') return true
+    if (result.status === 'REVERIFY_REQUIRED') { await startStepUp(stored.loginIdentifier, result.verifiedClinicId, 'reverify'); return false }
+    clearStoredSession(); setClinicSession(null)
+    setStage(result.reason === 'logged_in_elsewhere' ? 'logged_out_notice' : 'start')
+    return false
   }
 
   // Real gap found while fixing this: the uploaded file used to only
@@ -181,13 +329,12 @@ export default function SharePage() {
   // tagged unverified same as every other externally-sourced document.
   //
   // Security fix: label with the registry-CONFIRMED name when there is
-  // one, never the self-typed clinicName - anyone who passes the registry
-  // check could otherwise type any display name they want (e.g. a
-  // different, more trusted-sounding clinic) and have it shown to the
-  // patient as the source, even though only the registration number was
-  // actually verified, not the name typed above it.
+  // one, never the self-typed clinicName.
   function verifiedClinicName() {
     return verificationResult?.clinic_name_matched_orphf || verificationResult?.clinic_name_matched_br || null
+  }
+  function regNumber() {
+    return verificationResult?.business_registration_number || verificationResult?.orphf_registration_code || clinicRegNumber || businessRegNumber
   }
 
   // Per your call: a real patient physically scanning their own QR in
@@ -202,22 +349,13 @@ export default function SharePage() {
     const path = `${patient.medsa_id || patient.id}/${Date.now()}-${file.name}`
     const { error: upErr } = await supabase.storage.from('patient-uploaded-records').upload(path, file)
     if (upErr) { setError(upErr.message); setStage('error'); return }
-    // Per your call: an upload whose clinic actually passed a real
-    // registry match AND confirmed contact (fresh OTP - never skipped,
-    // see afterVerification above) should come through clean as
-    // "verified" - not lumped in with one that only matched a public
-    // registry number, or one that matched nothing at all, or one where
-    // the registry had no contact on file at all (contactVerified can
-    // only ever be true from a real OTP pass, so that case already
-    // can't reach 'verified' here). Everything else lands as
-    // 'unverified', same as before.
     const { error: attErr } = await supabase.from('medical_record_attachments').insert({
       patient_id: patient.id, category: 'other', file_url: path,
       file_name: `${displayName}: ${file.name}`, verification_status: contactVerified ? 'verified' : 'unverified',
     })
     if (attErr) { setError(attErr.message); setStage('error'); return }
     await supabase.from('external_share_requests').insert({
-      patient_id: patient.id, direction: 'upload', clinic_name: displayName, clinic_registration_number: clinicRegNumber || businessRegNumber,
+      patient_id: patient.id, direction: 'upload', clinic_name: displayName, clinic_registration_number: regNumber(),
       status: 'fulfilled', uploaded_file_url: path, uploaded_file_name: file.name,
       responded_at: new Date().toISOString(), expires_at: new Date(Date.now() + 24*60*60*1000).toISOString(),
       patient_present: patientPresent,
@@ -243,13 +381,22 @@ export default function SharePage() {
       await completeUpload(patient, true)
     } else {
       const { data: req, error: insErr } = await supabase.from('external_share_requests').insert({
-        patient_id: patient.id, direction: 'download', clinic_name: verifiedClinicName() || clinicName, clinic_registration_number: clinicRegNumber || businessRegNumber,
+        patient_id: patient.id, direction: 'download', clinic_name: verifiedClinicName() || clinicName, clinic_registration_number: regNumber(),
         status: 'pending', expires_at: new Date(Date.now() + 30*60*1000).toISOString(), patient_present: true,
       }).select('id').maybeSingle()
       if (insErr || !req) { setError(insErr?.message || 'Could not create the request.'); setStage('error'); return }
       setRequestId(req.id)
       setStage('download_waiting')
     }
+  }
+
+  async function goToUpload() {
+    if (!(await ensureSessionFresh())) return
+    setStage('upload_file')
+  }
+  async function goToDownload() {
+    if (!(await ensureSessionFresh())) return
+    setStage('download_scan')
   }
 
   useEffect(() => {
@@ -272,26 +419,62 @@ export default function SharePage() {
     <div style={{minHeight:'100vh',background:C.beige,display:'flex',alignItems:'center',justifyContent:'center',padding:'20px'}}>
       <div style={{background:'#fff',borderRadius:'16px',padding:'28px',maxWidth:400,width:'100%'}}>
 
-        {stage==='gate' && <>
+        {stage==='loading' && <div style={{textAlign:'center',fontSize:'13px',color:C.textMuted}}>Loading...</div>}
+
+        {stage==='logged_out_notice' && <>
+          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>You were logged out</div>
+          <div style={{background:'#fff3e0',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#e65100',lineHeight:1.5}}>This account was signed in on another device, which only ever happens one at a time - so this device was signed out. If that wasn't you, contact Medsa immediately.</div>
+          <button onClick={()=>setStage('start')} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer'}}>Continue</button>
+        </>}
+
+        {stage==='start' && <>
           <div style={{fontSize:'17px',fontWeight:700,marginBottom:'6px'}}>Medsa Share</div>
-          <div style={{fontSize:'13px',color:C.textSub,marginBottom:'18px'}}>For a clinic not using Medsa. Verify your clinic before sending or requesting patient data.</div>
+          <div style={{fontSize:'13px',color:C.textSub,marginBottom:'20px'}}>For a clinic not using Medsa. Send or request patient data.</div>
+          <button onClick={()=>setStage('login_identity')} style={{width:'100%',padding:'14px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',marginBottom:'10px'}}>Log in</button>
+          <button onClick={()=>setStage('gate')} style={{width:'100%',padding:'14px',background:C.card,border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer'}}>First time - verify your clinic</button>
+          <div style={{fontSize:'11px',color:C.textMuted,marginTop:'14px',lineHeight:1.5}}>Verifying creates a free account, so you won't need to redo this every visit. Logging in from a new device still re-confirms it's you via a fresh code to your clinic's registry contact - a password alone is never enough on its own.</div>
+        </>}
+
+        {stage==='login_identity' && <>
+          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'14px'}}>Log in</div>
+          <input value={loginIdentifier} onChange={e=>setLoginIdentifier(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleLoginSubmit()}} placeholder="Email or phone" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input type="password" value={loginPassword} onChange={e=>setLoginPassword(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleLoginSubmit()}} placeholder="Password" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
+          {loginError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{loginError}</div>}
+          <button onClick={handleLoginSubmit} disabled={loggingIn} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:loggingIn?'default':'pointer',opacity:loggingIn?0.7:1,marginBottom:'8px'}}>{loggingIn?'Checking...':'Continue'}</button>
+          <button onClick={()=>{setStage('start');setLoginError(null)}} style={{width:'100%',padding:'10px',background:'none',border:'none',color:C.textSub,fontSize:'12px',cursor:'pointer'}}>Back</button>
+        </>}
+
+        {stage==='create_password' && <>
+          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>Create your clinic's account</div>
+          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'14px',lineHeight:1.5}}>You won't need to verify again every visit. Only one device can be logged in at a time - logging in elsewhere signs this one out, and you'll be asked to reconfirm it's you (a fresh code to your registry contact, not just the password) about every 6 months.</div>
+          <input value={loginIdentifier} onChange={e=>setLoginIdentifier(e.target.value)} placeholder="Email or phone to log in with" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input type="password" value={createPassword} onChange={e=>setCreatePassword(e.target.value)} placeholder="Password (8+ chars, a number, a capital, a symbol)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input type="password" value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleCreateAccount()}} placeholder="Confirm password" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
+          {createAccountError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{createAccountError}</div>}
+          <button onClick={handleCreateAccount} disabled={creatingAccount} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:creatingAccount?'default':'pointer',opacity:creatingAccount?0.7:1}}>{creatingAccount?'Creating...':'Create account'}</button>
+        </>}
+
+        {stage==='gate' && <>
+          <div style={{fontSize:'17px',fontWeight:700,marginBottom:'6px'}}>Verify your clinic</div>
+          <div style={{fontSize:'13px',color:C.textSub,marginBottom:'18px'}}>This creates your clinic's account - you'll only need to do this once.</div>
           <input value={clinicRegNumber} onChange={e=>setClinicRegNumber(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleGateSubmit()}} placeholder="ORPHF licence/exemption code (e.g. CE000001)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
           <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px'}}>or</div>
           <input value={businessRegNumber} onChange={e=>setBusinessRegNumber(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleGateSubmit()}} placeholder="Business Registration Number (e.g. C1572528)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
           <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'14px'}}>Only one of these two is required - fill in whichever one you actually have. No need to enter a clinic name here - if either number matches a real registry, we already know the clinic's actual name from there.</div>
           {gateError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{gateError}</div>}
-          <button onClick={handleGateSubmit} disabled={verifying} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:verifying?'default':'pointer',opacity:verifying?0.7:1}}>{verifying?'Verifying...':'Continue'}</button>
+          <button onClick={handleGateSubmit} disabled={verifying} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:verifying?'default':'pointer',opacity:verifying?0.7:1,marginBottom:'8px'}}>{verifying?'Verifying...':'Continue'}</button>
+          <button onClick={()=>{setStage('start');setGateError(null)}} style={{width:'100%',padding:'10px',background:'none',border:'none',color:C.textSub,fontSize:'12px',cursor:'pointer'}}>Back</button>
         </>}
 
         {stage==='blocked' && <>
           <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>We can't verify this automatically</div>
-          <div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#c62828',lineHeight:1.5}}>{verificationResult?.message || "This registration number could not be matched to a real clinic registry, and we're no longer able to let that through automatically."}</div>
+          <div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#c62828',lineHeight:1.5}}>{'\u26a0'} {verificationResult?.message || "This registration number could not be matched to a real clinic registry, and we're no longer able to let that through automatically."}</div>
           <div style={{fontSize:'13px',color:C.textSub,lineHeight:1.5}}>Please contact Medsa directly so we can verify your clinic in person.</div>
         </>}
 
         {stage==='unverified_name' && <>
           <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>What's the clinic's name?</div>
-          <div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#c62828'}}>{'\u26a0'} Neither number you entered matched a real registry, so there's no verified name on file to use - this one will be self-declared and shown to the patient as unverified.</div>
+          <div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#c62828'}}>{'\u26a0'} Neither number you entered matched a real registry, so there's no verified name on file to use - this one will be self-declared and shown to the patient as unverified. No account can be created this way, and downloads aren't available without one - you can still upload.</div>
           <input value={clinicName} onChange={e=>setClinicName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleUnverifiedNameSubmit()}} placeholder="Clinic name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
           {gateError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{gateError}</div>}
           <button onClick={handleUnverifiedNameSubmit} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer'}}>Continue</button>
@@ -321,7 +504,11 @@ export default function SharePage() {
         </>}
 
         {stage==='choose' && <>
-          {verificationResult?.status==='REMEMBERED'&&<div style={{background:'#e3f2fd',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#1565c0'}}>{'\u2713'} Already verified on a previous visit (checked {new Date(verificationResult.last_checked_at).toLocaleDateString()}) - no need to re-check.</div>}
+          {clinicSession && <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'14px',paddingBottom:'12px',borderBottom:`0.5px solid ${C.border}`}}>
+            <div style={{fontSize:'11px',color:C.textMuted}}>Logged in as {clinicSession.loginIdentifier}</div>
+            <button onClick={handleLogout} style={{background:'none',border:'none',color:C.textSub,fontSize:'11px',cursor:'pointer',textDecoration:'underline'}}>Log out</button>
+          </div>}
+          {verificationResult?.status==='REMEMBERED'&&<div style={{background:'#e3f2fd',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#1565c0'}}>{'\u2713'} Already verified on a previous visit (checked {new Date(verificationResult.last_checked_at).toLocaleDateString()}) - no need to re-check the registry, though confirming it's you is never skipped.</div>}
           {verificationResult?.status==='CHECKED'&&<>
             {verificationResult.br_status==='matched'&&<div style={{background:'#e8f5e9',borderRadius:'8px',padding:'10px 12px',marginBottom:'8px',fontSize:'12px',color:'#2e7d32'}}>{'\u2713'} Business Registration matched live: {verificationResult.clinic_name_matched_br}</div>}
             {verificationResult.br_status==='no_match'&&<div style={{background:'#fff3e0',borderRadius:'8px',padding:'10px 12px',marginBottom:'8px',fontSize:'12px',color:'#e65100'}}>{'\u25c7'} Business Registration Number not found in the live Companies Registry.</div>}
@@ -330,14 +517,18 @@ export default function SharePage() {
             {verificationResult.overall_status==='unverified'&&<div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'8px',fontSize:'12px',color:'#c62828'}}>{'\u26a0'} Neither number matched a real registry. Proceeding, but this clinic is not verified.</div>}
           </>}
           {verificationResult?.status==='ERROR'&&<div style={{background:'#ffebee',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#c62828'}}>{'\u26a0'} Verification service unavailable - proceeding on the registration number provided without confirmation.</div>}
-          {noContactOnFile&&<div style={{background:'#fff3e0',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#e65100'}}>{'\u26a0'} This clinic matched a real registry, but the registry has no phone or email on file for it - a contact code couldn't be sent. Proceeding without contact confirmation.</div>}
+          {noContactOnFile&&<div style={{background:'#fff3e0',borderRadius:'8px',padding:'10px 12px',marginBottom:'14px',fontSize:'12px',color:'#e65100'}}>{'\u26a0'} This clinic matched a real registry, but the registry has no phone or email on file for it - a contact code couldn't be sent, so no account can be created either. Proceeding without contact confirmation - uploads only.</div>}
           <div style={{fontSize:'15px',fontWeight:700,marginBottom:'16px'}}>What do you need to do?</div>
-          <button onClick={()=>setStage('upload_file')} style={{width:'100%',padding:'14px',background:C.card,border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',marginBottom:'10px',textAlign:'left'}}>
+          <button onClick={goToUpload} style={{width:'100%',padding:'14px',background:C.card,border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',marginBottom:'10px',textAlign:'left'}}>
             Upload — send a file into this patient's Medsa record
           </button>
-          <button onClick={()=>setStage('download_scan')} style={{width:'100%',padding:'14px',background:C.card,border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',textAlign:'left'}}>
-            Download — request data from this patient
-          </button>
+          {clinicSession ? (
+            <button onClick={goToDownload} style={{width:'100%',padding:'14px',background:C.card,border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer',textAlign:'left'}}>
+              Download — request data from this patient
+            </button>
+          ) : (
+            <div style={{fontSize:'11px',color:C.textMuted,lineHeight:1.5}}>Downloading patient data needs a logged-in clinic account - verify your clinic from the start screen to create one.</div>
+          )}
         </>}
 
         {stage==='upload_file' && <>
