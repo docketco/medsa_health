@@ -55,6 +55,23 @@ export default async function handler(req, res) {
     }
   }
 
+  // Real bug found live-testing: a manually-approved clinic (the Clinic
+  // Requests queue) has no registry row at all - orphf_registration_code
+  // is always null for those - so this always came up empty and login
+  // was broken for every manually-created account, right after approval.
+  // For those, the human phone call at approval time is what vetted the
+  // contact; the account's own login_identifier IS that vetted channel
+  // from that point on, so fall back to it, but only when the registry
+  // genuinely has nothing - never overrides a real registry contact.
+  if (!registryPhone && !registryEmail) {
+    const { data: account } = await supabase.from('clinic_accounts')
+      .select('login_identifier, login_channel').eq('verified_clinic_id', verifiedClinicId).maybeSingle()
+    if (account) {
+      if (account.login_channel === 'email') registryEmail = account.login_identifier
+      else registryPhone = account.login_identifier
+    }
+  }
+
   // First call: action='list_channels' - report what's actually
   // available so the frontend can offer real choices, not guesses.
   if (action === 'list_channels') {
