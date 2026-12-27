@@ -485,7 +485,7 @@ export default function SharePage() {
 
         {stage==='create_password' && <>
           <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>Create your clinic's account</div>
-          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'14px',lineHeight:1.5}}>You won't need to verify again every visit. Only one device can be logged in at a time - logging in elsewhere signs this one out, and you'll be asked to reconfirm it's you (a fresh code to your registry contact, not just the password) about every 6 months.</div>
+          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'14px',lineHeight:1.5}}>You won't need to verify again every visit. Only one device can be logged in at a time - logging in elsewhere signs this one out, and you'll be asked to reconfirm it's you (a fresh code to your registry contact, not just the password) about every 30 days.</div>
           <input value={loginIdentifier} onChange={e=>setLoginIdentifier(e.target.value)} placeholder="Email or phone to log in with" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
           <input type="password" value={createPassword} onChange={e=>setCreatePassword(e.target.value)} placeholder="Password (8+ chars, a number, a capital, a symbol)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
           <input type="password" value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleCreateAccount()}} placeholder="Confirm password" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
@@ -540,7 +540,7 @@ export default function SharePage() {
                 zero explanation of why, since reverify can fire from
                 ensureSessionFresh() right before an upload/download, not
                 just at login. */}
-            {otpPurpose==='reverify' && "It's been 6 months since this clinic last confirmed its contact with Medsa - re-checked periodically, even for an already-logged-in account, so a stolen password alone can never be enough on its own. "}
+            {otpPurpose==='reverify' && "It's been 30 days since this clinic last confirmed its contact with Medsa - re-checked periodically, even for an already-logged-in account, so a stolen password alone can never be enough on its own. "}
             Choose how to receive a code - sent only to the contact the government registry has on file for this clinic, not anything typed above.
           </div>
           <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>

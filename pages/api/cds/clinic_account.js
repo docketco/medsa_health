@@ -21,7 +21,7 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.
 // exactly the thing a stolen password alone can't fake. Only an
 // already-held, still-valid session token skips this.
 
-const REVERIFY_MONTHS = 6
+const REVERIFY_DAYS = 30
 const FRESH_OTP_WINDOW_MINUTES = 15
 
 function hashToken(token) {
@@ -94,7 +94,7 @@ export default async function handler(req, res) {
     const patch = { current_session_token: hashToken(token), current_session_created_at: new Date().toISOString(), current_session_device_label: deviceLabel(req) }
     if (action === 'reverify_finalize') {
       patch.last_reverified_at = new Date().toISOString()
-      patch.reverify_due_at = new Date(Date.now() + REVERIFY_MONTHS * 30 * 24 * 60 * 60 * 1000).toISOString()
+      patch.reverify_due_at = new Date(Date.now() + REVERIFY_DAYS * 24 * 60 * 60 * 1000).toISOString()
     }
     await supabase.from('clinic_accounts').update(patch).eq('id', account.id)
     return res.status(200).json({ status: 'LOGGED_IN', sessionToken: token, clinic, mustResetPassword: !!account.must_reset_password })
