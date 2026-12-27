@@ -1735,14 +1735,16 @@ function ShareOutreachTab() {
     setLoading(true)
     const [{ data: clinics }, { data: requests }] = await Promise.all([
       supabase.from('verified_clinics').select('*').order('visit_count',{ascending:false}).order('last_seen_at',{ascending:false}),
-      supabase.from('external_share_requests').select('clinic_registration_number, patient_present'),
+      supabase.from('external_share_requests').select('clinic_registration_number, patient_present, direction'),
     ])
     const presenceByReg = {}
     ;(requests||[]).forEach(req => {
       if (!req.clinic_registration_number) return
-      const bucket = presenceByReg[req.clinic_registration_number] || { total: 0, present: 0 }
+      const bucket = presenceByReg[req.clinic_registration_number] || { total: 0, present: 0, uploads: 0, downloads: 0 }
       bucket.total++
       if (req.patient_present) bucket.present++
+      if (req.direction === 'upload') bucket.uploads++
+      else if (req.direction === 'download') bucket.downloads++
       presenceByReg[req.clinic_registration_number] = bucket
     })
     setRows((clinics||[]).map(c => ({ ...c, _presence: presenceByReg[c.business_registration_number] || presenceByReg[c.orphf_registration_code] || null })))
@@ -1788,7 +1790,7 @@ function ShareOutreachTab() {
                 <div style={{fontSize:'13px',fontWeight:600}}>{name}</div>
                 <div style={{fontSize:'11px',color:C.textMuted}}>{r.business_registration_number||r.orphf_registration_code||'—'} · {r.overall_status}{r.contact_verified?' · contact confirmed':''}</div>
                 <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Last seen {r.last_seen_at?new Date(r.last_seen_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'} · first seen {r.first_verified_at?new Date(r.first_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'}</div>
-                {r._presence && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r._presence.total} upload{r._presence.total===1?'':'s'}/downloads</div>}
+                {r._presence && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r._presence.uploads} upload{r._presence.uploads===1?'':'s'} · {r._presence.downloads} download{r._presence.downloads===1?'':'s'}</div>}
               </div>
               <div style={{textAlign:'center',flexShrink:0}}>
                 <div style={{fontSize:'20px',fontWeight:700,color:C.green}}>{r.visit_count||0}</div>
