@@ -21,9 +21,15 @@ export default async function handler(req, res) {
   }
 
   const now = new Date().toISOString()
+  // This is the real "OTP Verified" moment, shared by all three purposes
+  // (signup/login/reverify - share.jsx's handleOtpVerify always calls
+  // this same endpoint) - so the visit/outreach counter lives here now,
+  // not at the pre-OTP registry-gate check (verify_clinic_credentials.js),
+  // which could match and then be abandoned before OTP ever completed.
   const { error: verifySaveErr } = await supabase.from('verified_clinics').update({
     contact_verified: true, contact_verified_at: now,
     contact_otp_code_hash: null,
+    visit_count: (clinic.visit_count || 0) + 1, last_seen_at: now,
   }).eq('id', verifiedClinicId)
   if (verifySaveErr) return res.status(500).json({ status: 'ERROR', message: 'Code matched, but could not save the result - try again.' })
 

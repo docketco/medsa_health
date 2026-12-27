@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { sendEmail } from '../../../lib/email'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
@@ -28,6 +29,17 @@ export default async function handler(req, res) {
 
   if (action === 'reject') {
     await supabase.from('clinic_verification_requests').update({ status: 'rejected', admin_notes: adminNotes ?? request.admin_notes, reviewed_at: new Date().toISOString() }).eq('id', requestId)
+    // Best-effort - same honest-degrade pattern as every other email in
+    // the app (lib/email.js no-ops with no RESEND_API_KEY). Not awaited
+    // into the response: a slow/failed email should never hold up the
+    // rejection itself.
+    if (request.email) {
+      sendEmail({
+        to: request.email,
+        subject: 'Your Medsa Share verification request',
+        html: `<p>Hi,</p><p>We weren't able to verify ${request.clinic_name || 'your clinic'} for Medsa Share at this time.</p><p>If you believe this is a mistake, please get in touch and we can take another look.</p><p>- Medsa</p>`,
+      }).catch(() => {})
+    }
     return res.status(200).json({ status: 'OK' })
   }
 
@@ -72,6 +84,10 @@ export default async function handler(req, res) {
       const msg = createErr.message?.includes('duplicate') ? 'That email/phone is already used by a different clinic account.' : createErr.message
       return res.status(400).json({ status: 'ERROR', message: msg })
     }
+    // Unlike a self-serve signup (where the clinic picks its own
+    // password), this one is admin-issued and shown on screen once -
+    // force a real password of the clinic's own choosing on first login.
+    await supabase.from('clinic_accounts').update({ must_reset_password: true }).eq('id', accountId)
 
     await supabase.from('clinic_verification_requests').update({
       status: 'verified', created_clinic_account_id: accountId, reviewed_at: now, admin_notes: adminNotes ?? request.admin_notes,

@@ -120,7 +120,7 @@ export default function SharePage() {
         setLoginIdentifier(stored.loginIdentifier)
         setClinicSession({ loginIdentifier: stored.loginIdentifier, verifiedClinicId: result.verifiedClinicId, reverifyDueAt: result.reverifyDueAt })
         setVerificationResult({ id: result.verifiedClinicId, ...result.clinic })
-        setStage('choose')
+        setStage(result.mustResetPassword ? 'force_reset_password' : 'choose')
       } else if (result.status === 'REVERIFY_REQUIRED') {
         await startStepUp(stored.loginIdentifier, result.verifiedClinicId, 'reverify')
       } else {
@@ -265,9 +265,32 @@ export default function SharePage() {
       storeSession(loginIdentifier, finResult.sessionToken)
       setClinicSession({ loginIdentifier, verifiedClinicId: verificationResult.id })
       setVerificationResult(v => ({ ...v, ...finResult.clinic }))
-      setStage('choose')
+      setStage(finResult.mustResetPassword ? 'force_reset_password' : 'choose')
       return
     }
+    setStage('choose')
+  }
+
+  // Only reachable for an admin-issued temp password (never a self-serve
+  // signup one) - gated before 'choose' so a clinic can't upload/download
+  // on the one-time password shown to staff on screen.
+  const [newPassword, setNewPassword] = useState('')
+  const [newPasswordConfirm, setNewPasswordConfirm] = useState('')
+  const [resetPasswordError, setResetPasswordError] = useState(null)
+  const [resettingPassword, setResettingPassword] = useState(false)
+  async function handleForceResetPassword() {
+    if (!newPassword) { setResetPasswordError('A new password is required.'); return }
+    if (newPassword !== newPasswordConfirm) { setResetPasswordError('Passwords do not match.'); return }
+    const stored = loadStoredSession()
+    if (!stored) { setResetPasswordError('Your session has expired - please log in again.'); return }
+    setResettingPassword(true); setResetPasswordError(null)
+    const res = await fetch('/api/cds/clinic_account', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ action: 'reset_password', ...stored, newPassword }),
+    })
+    const result = await res.json()
+    setResettingPassword(false)
+    if (result.status !== 'OK') { setResetPasswordError(result.message || 'Could not set your new password.'); return }
     setStage('choose')
   }
 
@@ -462,12 +485,21 @@ export default function SharePage() {
 
         {stage==='create_password' && <>
           <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>Create your clinic's account</div>
-          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'14px',lineHeight:1.5}}>You won't need to verify again every visit. Only one device can be logged in at a time - logging in elsewhere signs this one out, and you'll be asked to reconfirm it's you (a fresh code to your registry contact, not just the password) about every 6 months.</div>
+          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'14px',lineHeight:1.5}}>You won't need to verify again every visit. Only one device can be logged in at a time - logging in elsewhere signs this one out, and you'll be asked to reconfirm it's you (a fresh code to your registry contact, not just the password) about every 30 days.</div>
           <input value={loginIdentifier} onChange={e=>setLoginIdentifier(e.target.value)} placeholder="Email or phone to log in with" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
           <input type="password" value={createPassword} onChange={e=>setCreatePassword(e.target.value)} placeholder="Password (8+ chars, a number, a capital, a symbol)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
           <input type="password" value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleCreateAccount()}} placeholder="Confirm password" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
           {createAccountError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{createAccountError}</div>}
           <button onClick={handleCreateAccount} disabled={creatingAccount} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:creatingAccount?'default':'pointer',opacity:creatingAccount?0.7:1}}>{creatingAccount?'Creating...':'Create account'}</button>
+        </>}
+
+        {stage==='force_reset_password' && <>
+          <div style={{fontSize:'15px',fontWeight:700,marginBottom:'6px'}}>Set your own password</div>
+          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'14px',lineHeight:1.5}}>This account was set up with a one-time password issued by Medsa staff - choose your own before continuing.</div>
+          <input type="password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} placeholder="New password (8+ chars, a number, a capital, a symbol)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+          <input type="password" value={newPasswordConfirm} onChange={e=>setNewPasswordConfirm(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleForceResetPassword()}} placeholder="Confirm new password" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
+          {resetPasswordError && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{resetPasswordError}</div>}
+          <button onClick={handleForceResetPassword} disabled={resettingPassword} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:resettingPassword?'default':'pointer',opacity:resettingPassword?0.7:1}}>{resettingPassword?'Saving...':'Set password & continue'}</button>
         </>}
 
         {stage==='gate' && <>

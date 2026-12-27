@@ -15,24 +15,15 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.
 // re-checking, until the freshness window expires (licenses can lapse,
 // so "verified" can't mean "verified forever").
 //
-// Shortened from 90 to 30 days per your call. Note this is now separate
-// from outreach tracking below - visit_count/last_seen_at update on
-// EVERY pass through this endpoint, remembered or not, so a frequent
-// clinic surfaces in the outreach list regardless of how long this
-// window is. 30 days just means a repeat clinic re-proves its registry
-// match (and re-confirms contact) more often - a real tradeoff against
-// convenience, not a free win, since a lost/compromised phone stays
-// "trusted" for the length of this window either way.
+// Shortened from 90 to 30 days per your call. visit_count/last_seen_at
+// (the "OTP Verified" count shown in Share Outreach) are NOT touched
+// here any more - this endpoint only runs the registry-gate check,
+// before OTP; a clinic could match here and then abandon before ever
+// finishing OTP, which isn't a real "verified" visit. The counter now
+// only increments in verify_clinic_otp.js's VERIFIED branch, the one
+// moment shared by signup/login/reverify that's actually proven, not
+// just matched.
 const REVERIFY_DAYS = 30
-
-async function touchVisit(row) {
-  const { data, error } = await supabase.from('verified_clinics')
-    .update({ visit_count: (row.visit_count || 1) + 1, last_seen_at: new Date().toISOString() })
-    .eq('id', row.id).select().maybeSingle()
-  // Outreach bookkeeping only - never block the real verification flow
-  // over this failing.
-  return error ? row : data
-}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
@@ -57,8 +48,7 @@ export default async function handler(req, res) {
     existingBrnRow = existing || null
     if (existing && existing.overall_status !== 'unverified' && existing.re_verify_after && new Date(existing.re_verify_after) > new Date()
         && (!orphf || existing.orphf_registration_code === orphf)) {
-      const touched = await touchVisit(existing)
-      return res.status(200).json({ status: 'REMEMBERED', ...touched })
+      return res.status(200).json({ status: 'REMEMBERED', ...existing })
     }
   }
 
@@ -75,8 +65,7 @@ export default async function handler(req, res) {
       .select('*').eq('orphf_registration_code', orphf).is('business_registration_number', null).maybeSingle()
     existingOrphfRow = existing || null
     if (existing && existing.overall_status !== 'unverified' && existing.re_verify_after && new Date(existing.re_verify_after) > new Date()) {
-      const touched = await touchVisit(existing)
-      return res.status(200).json({ status: 'REMEMBERED', ...touched })
+      return res.status(200).json({ status: 'REMEMBERED', ...existing })
     }
   }
 
@@ -137,7 +126,8 @@ export default async function handler(req, res) {
     br_status: brStatus, orphf_status: orphfStatus, overall_status: overallStatus,
     first_verified_at: now.toISOString(), last_checked_at: now.toISOString(),
     re_verify_after: reVerifyAfter.toISOString(), raw_br_response: brRaw,
-    visit_count: (priorRow?.visit_count || 0) + 1, last_seen_at: now.toISOString(),
+    // Carried forward, not incremented - see the note on REVERIFY_DAYS above.
+    visit_count: priorRow?.visit_count || 0, last_seen_at: priorRow?.last_seen_at || null,
   }
 
   // Real bug found live-testing: this used to also write

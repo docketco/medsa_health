@@ -1788,11 +1788,11 @@ function ShareOutreachTab() {
                 <div style={{fontSize:'13px',fontWeight:600}}>{name}</div>
                 <div style={{fontSize:'11px',color:C.textMuted}}>{r.business_registration_number||r.orphf_registration_code||'—'} · {r.overall_status}{r.contact_verified?' · contact confirmed':''}</div>
                 <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Last seen {r.last_seen_at?new Date(r.last_seen_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'} · first seen {r.first_verified_at?new Date(r.first_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):'—'}</div>
-                {r._presence && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r._presence.present} of {r._presence.total} uploads/downloads had the patient scan their own QR code in person (rather than staff typing in an ID)</div>}
+                {r._presence && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{r._presence.total} upload{r._presence.total===1?'':'s'}/downloads</div>}
               </div>
               <div style={{textAlign:'center',flexShrink:0}}>
-                <div style={{fontSize:'20px',fontWeight:700,color:C.green}}>{r.visit_count||1}</div>
-                <div style={{fontSize:'10px',color:C.textMuted}}>visits</div>
+                <div style={{fontSize:'20px',fontWeight:700,color:C.green}}>{r.visit_count||0}</div>
+                <div style={{fontSize:'10px',color:C.textMuted}}>OTP verified</div>
               </div>
             </div>
             <div style={{display:'flex',gap:'8px'}}>
