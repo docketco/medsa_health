@@ -88,7 +88,7 @@ export default function MedicalScanPage() {
       if (!error && (!data || data.token !== token)) {
         signOutLocally('You were signed out because this account was signed in on another device.')
       }
-    }, 30000)
+    }, 5000)
     return () => clearInterval(interval)
   }, [sessionKind, medsaId, token])
 
