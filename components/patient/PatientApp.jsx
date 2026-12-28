@@ -1233,7 +1233,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
 
       {/* ── Emergency card reminder banner (shown until consented) ── */}
       {!emergencyConsented&&(
-        <div onClick={onOpenEmergencySetup} style={{margin:'14px 16px 0',background:`linear-gradient(135deg,${C.amber} 0%,#c87000 100%)`,borderRadius:'14px',padding:'14px 16px',cursor:'pointer',display:'flex',alignItems:'center',gap:'12px'}}>
+        <div onClick={onOpenEmergencySetup} style={{margin:'14px 16px 0',background:`linear-gradient(135deg,${C.red} 0%,#9C3F4D 100%)`,borderRadius:'14px',padding:'14px 16px',cursor:'pointer',display:'flex',alignItems:'center',gap:'12px'}}>
           <div style={{width:36,height:36,background:'rgba(255,255,255,0.2)',borderRadius:'10px',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'18px',flexShrink:0}}>🛡️</div>
           <div style={{flex:1}}>
             <div style={{fontSize:'13px',fontWeight:700,color:'#fff'}}>{isEn?'Set up your emergency card':'設置緊急健康卡'}</div>
@@ -1249,7 +1249,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
           <div>
             <div style={{fontSize:'17px',fontWeight:500,color:'#fff'}}>{isEn?`Good morning, ${patient?.preferred_name || patient?.full_name?.split(',')[1]?.trim() || patient?.full_name?.split(' ')[0] || 'there'}`:`早晨，${patient?.preferred_name || patient?.full_name || ''}`}</div>
             <div style={{fontSize:'13px',color:'rgba(255,255,255,0.8)',marginTop:'2px'}}>{isEn?'Your health passport':'您的健康護照'}</div>
-            <div style={{fontSize:'10px',color:'rgba(255,255,255,0.6)',marginTop:'6px',letterSpacing:'1px'}}>{patient?.medsa_id||'—'} · Verified ✓{patient?.is_disabled?' · Disabled':''}</div>
+            <div style={{fontSize:'10px',color:'rgba(255,255,255,0.6)',marginTop:'6px',letterSpacing:'1px'}}>{patient?.medsa_id||'—'} · Verified ✓</div>
             {onOpenSignUp&&<div onClick={(e)=>{e.stopPropagation();onOpenSignUp()}} style={{fontSize:'10px',color:'rgba(255,255,255,0.7)',marginTop:'6px',textDecoration:'underline',cursor:'pointer'}}>{isEn?'Not you? Claim or register a profile':'不是您？認領或註冊個人檔案'}</div>}
           </div>
           {/* Emergency card status badge */}
@@ -1693,10 +1693,36 @@ function guardianEffectivePaidCount(guardian) {
 }
 
 async function exportChildHealthKeepsakePdf(patient) {
-  const [{ data: growthLogs }, { data: teethLogRows }, { data: immunizationRows }] = await Promise.all([
+  // GO GLOBAL (per your call: "make sure it includes everything") - this
+  // used to only pull growth/teeth/HKCIP-checklist, which is all the
+  // original Thread R setup note ever promised, but a profile heading
+  // into a transfer/convert/lock is handing over its WHOLE childhood
+  // record, not just those three. Added: conditions, allergies,
+  // medications (full history, not just active ones), the general
+  // vaccinations table (actual shots a clinic recorded - separate from
+  // kids_immunization_checks, which is only ever a self-ticked HKCIP
+  // schedule checklist), and developmental milestones.
+  // Deliberately NOT included: kids_diaper_logs/feeding_logs/sleep_logs/
+  // symptom_logs/milk_symptom_checks - these are day-to-day operational
+  // logging (a diary of individual diaper changes), not durable health
+  // history; for an actively-logged baby they'd run to hundreds of
+  // entries and bury the things actually worth keeping forever. If you
+  // want a few standout entries from these (e.g. "had chickenpox, logged
+  // via symptom tracker"), that's better served by first promoting them
+  // into Conditions, which this already covers.
+  const [
+    { data: growthLogs }, { data: teethLogRows }, { data: immunizationRows },
+    { data: conditionRows }, { data: allergyRows }, { data: medicationRows },
+    { data: vaccinationRows }, { data: milestoneRows },
+  ] = await Promise.all([
     supabase.from('kids_growth_logs').select('*').eq('patient_id', patient.id).order('recorded_at'),
     supabase.from('kids_teeth_log').select('*').eq('patient_id', patient.id),
     supabase.from('kids_immunization_checks').select('*').eq('patient_id', patient.id),
+    supabase.from('conditions').select('*').eq('patient_id', patient.id).order('diagnosed_year'),
+    supabase.from('allergies').select('*').eq('patient_id', patient.id),
+    supabase.from('medications').select('*').eq('patient_id', patient.id).order('start_date'),
+    supabase.from('vaccinations').select('*').eq('patient_id', patient.id).order('date_given'),
+    supabase.from('kids_milestone_checks').select('*').eq('patient_id', patient.id).order('achieved_at'),
   ])
   const GREEN = [0,98,65]
   const { jsPDF } = await import('jspdf')
@@ -1723,8 +1749,33 @@ async function exportChildHealthKeepsakePdf(patient) {
     dateInstitution: `${immunizationRows.length} dose${immunizationRows.length===1?'':'s'} recorded`,
     details: HKCIP_SCHEDULE.flatMap(band=>band.doses).filter(d=>immunizationRows.some(c=>c.dose_key===d.key)).map(d=>['✓', `${d.vaccine.en}${d.dose.en?` - ${d.dose.en}`:''}`]),
   })
+  if (vaccinationRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Vaccinations (clinic-recorded)', subtitle, accentColor: GREEN,
+    dateInstitution: `${vaccinationRows.length} shot${vaccinationRows.length===1?'':'s'} on file`,
+    details: vaccinationRows.map(v=>[v.date_given, [v.vaccine_name, v.dose_label].filter(Boolean).join(' - ')+(v.institution?` · ${v.institution}`:'')]),
+  })
+  if (conditionRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Conditions', subtitle, accentColor: GREEN,
+    dateInstitution: `${conditionRows.length} condition${conditionRows.length===1?'':'s'} on file`,
+    details: conditionRows.map(c=>[c.diagnosed_year?String(c.diagnosed_year):'', [c.condition_name, c.severity, c.active?'active':'resolved'].filter(Boolean).join(' · ')]),
+  })
+  if (allergyRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Allergies', subtitle, accentColor: GREEN,
+    dateInstitution: `${allergyRows.length} allergy${allergyRows.length===1?'':'ies'} on file`,
+    details: allergyRows.map(a=>['', [a.allergen, a.reaction, a.severity].filter(Boolean).join(' · ')]),
+  })
+  if (medicationRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Medications (full history)', subtitle, accentColor: GREEN,
+    dateInstitution: `${medicationRows.length} medication${medicationRows.length===1?'':'s'} on file`,
+    details: medicationRows.map(m=>[[m.start_date,m.end_date||(m.active?'ongoing':null)].filter(Boolean).join(' – '), [m.medication_name, m.dosage].filter(Boolean).join(' ')]),
+  })
+  if (milestoneRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Developmental milestones', subtitle, accentColor: GREEN,
+    dateInstitution: `${milestoneRows.length} milestone${milestoneRows.length===1?'':'s'} reached`,
+    details: milestoneRows.map(m=>[m.achieved_at, MILESTONES.find(ms=>ms.key===m.milestone_key)?.en || m.milestone_key]),
+  })
   doc.save(`${patient.full_name||'keepsake'}-childhood-health-record.pdf`)
-  return !!(growthLogs?.length || firstTooth || fallenOut.length || immunizationRows?.length)
+  return !!(growthLogs?.length || firstTooth || fallenOut.length || immunizationRows?.length || vaccinationRows?.length || conditionRows?.length || allergyRows?.length || medicationRows?.length || milestoneRows?.length)
 }
 
 // Lives on Home (your call - not buried in the Growth tab) for any Kids
@@ -11720,9 +11771,7 @@ function ProfileSwitcherModal({ open, onClose, activePatient, onSwitch, onAddChi
           // always follows a parent, so no separate "dependent" signal is
           // needed - yellow alone is different enough from green); any
           // OTHER dependent (parent, elderly, disabled) reads as blue,
-          // per your call - disability itself isn't a color (it can land
-          // on a kid, a dependent, or the account holder alike), it's the
-          // separate "Disabled" label below.
+          // per your call.
           const isDependentRow = !!p.parent_patient_id
           const isKidRow = isDependentRow && (p.dependent_relationship==null || p.dependent_relationship==='child')
           const locked = isLocked(idx)
@@ -11732,10 +11781,7 @@ function ProfileSwitcherModal({ open, onClose, activePatient, onSwitch, onAddChi
               <div style={{width:40,height:40,borderRadius:'50%',background:isKidRow?'#FFF3CD':isDependentRow?'#DCEBFA':C.greenLight,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'15px',color:isKidRow?'#E8A400':isDependentRow?'#2E7BC4':C.green,flexShrink:0}}>{(p.preferred_name||p.full_name||'?')[0]}</div>
               <div style={{flex:1,minWidth:0}}>
                 <div style={{fontSize:'14px',fontWeight:600,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{p.preferred_name||p.full_name}</div>
-                <div style={{fontSize:'11px',color:C.textMuted,display:'flex',alignItems:'center',gap:'6px'}}>
-                  <span>{locked?'Locked - needs Medsa Guardian':isDependentRow?relLabel:'You'}</span>
-                  {p.is_disabled&&<span style={{fontSize:'10px',fontWeight:700,color:C.purple,background:C.purpleLight,borderRadius:'5px',padding:'1px 6px',flexShrink:0}}>Disabled</span>}
-                </div>
+                <div style={{fontSize:'11px',color:C.textMuted}}>{locked?'Locked - needs Medsa Guardian':isDependentRow?relLabel:'You'}</div>
               </div>
               {/* Multi-guardian (Oct 22) - any guardian who can see this
                   dependent can invite another caregiver into it, same way
