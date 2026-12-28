@@ -640,7 +640,10 @@ function PoliciesScreen({ agent, policies, onNewPolicy, onReload }) {
                     why it still says this. */}
                 {p.pushed_to_insurer_at
                   ? <div style={{fontSize:'11px',color:C.green,fontWeight:600}}>{'✓'} Pushed to insurer {new Date(p.pushed_to_insurer_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}</div>
-                  : <Btn style={{fontSize:'11px',padding:'6px 10px'}} onClick={()=>handlePushPolicy(p.id)} disabled={pushingId===p.id}>{pushingId===p.id?'Pushing…':'Not yet pushed - tap to try'}</Btn>}
+                  : <>
+                      <Btn style={{fontSize:'11px',padding:'6px 10px'}} onClick={()=>handlePushPolicy(p.id)} disabled={pushingId===p.id}>{pushingId===p.id?'Pushing…':'Not yet pushed - tap to try'}</Btn>
+                      <div style={{fontSize:'10.5px',color:C.textMuted,marginTop:'4px'}}>This is a manual fallback - pushing already happens automatically on submission, underwriter decision, and payment confirmation. You only need this if an automatic attempt failed (see below) or hasn't happened yet.</div>
+                    </>}
                 {/* Real gap found live-testing: the automatic pushes at
                     submission/underwriter-decision/payment fire-and-forget
                     on purpose (an agent mid-conversation with a patient
