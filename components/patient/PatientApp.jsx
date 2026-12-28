@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useContext, createContext, isValidElement, cloneElement, Children } from 'react'
+import { createPortal } from 'react-dom'
 import Head from 'next/head'
 import { supabase } from '../../lib/supabase'
 import { STAFF_CREDENTIALS_SAFE_COLUMNS } from '../../lib/staffCredentialsColumns'
@@ -541,7 +542,7 @@ function AlertBubble({ alert, isEn, onDismiss }) {
   )
 }
 
-function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenShare, onOpenSignUp, emergencyConsented, patient={}, appointments=[], claims=[], onRefreshData, themeAccent=C.green, themeAccentMid=C.greenMid, themeAccentLight=C.greenLight, themeAccentXLight=C.greenXLight, bumpActive=false, onPatientUpdated, onSwitchToPatient, onNotificationCountChange, scrollToMessagesTrigger }) {
+function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenShare, onOpenSignUp, emergencyConsented, patient={}, appointments=[], claims=[], onRefreshData, themeAccent=C.green, themeAccentMid=C.greenMid, themeAccentLight=C.greenLight, themeAccentXLight=C.greenXLight, bumpActive=false, onPatientUpdated, onSwitchToPatient, onNotificationCountChange, notifOpen, onNotifOpenChange }) {
   // Live queue position - reads from the real `clinic_queue` table that
   // ClinicOpsApp writes to on check-in, so this updates the moment front
   // desk checks the patient in, and clears once their status is no longer
@@ -863,7 +864,6 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
     ...doctorThreadsLatestFirst.map(m=>({ kind:'doctor', key:`doctor:${m.id}`, createdAt:m.created_at, unread:!m.read_by_patient, data:m })),
     ...inquiryThreadsUnread.map(t=>({ kind:'inquiry', key:`inquiry:${t.inquiryId}`, createdAt:t.createdAt, unread:true, data:t })),
   ].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))
-  const messagesSectionRef = useRef(null)
   // Excludes urgent unread doctor messages - those already get their own
   // red banner above, so this count never double-announces the same thing.
   const totalUnreadMessages = doctorThreadsLatestFirst.filter(m=>!m.read_by_patient && !m.urgent).length + inquiryUnreadTotal
@@ -1083,13 +1083,6 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
     onNotificationCountChange?.(activeAlerts.length + urgentMessages.length + totalUnreadMessages)
   }, [activeAlerts.length, urgentMessages.length, totalUnreadMessages])
 
-  // Lets the bell icon (in the app shell, outside this screen) jump
-  // straight to the Message board below, since that's where every
-  // alert and message this count represents actually lives.
-  useEffect(() => {
-    if (scrollToMessagesTrigger) messagesSectionRef.current?.scrollIntoView({ behavior:'smooth', block:'start' })
-  }, [scrollToMessagesTrigger])
-
   return (
     <PullToRefresh onRefresh={refreshHomeData}>
     {/* Per your call: the newest alert now also pops up here, at the
@@ -1173,7 +1166,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
           scrolls straight to the full list below rather than duplicating
           it up here. ── */}
       {totalUnreadMessages>0&&(
-        <div onClick={()=>messagesSectionRef.current?.scrollIntoView({behavior:'smooth',block:'start'})} style={{margin:'14px 16px 0',background:themeAccent,borderRadius:'14px',padding:'14px 16px',display:'flex',alignItems:'center',gap:'12px',cursor:'pointer',boxShadow:'0 2px 10px rgba(0,0,0,0.12)'}}>
+        <div onClick={()=>onNotifOpenChange?.(true)} style={{margin:'14px 16px 0',background:themeAccent,borderRadius:'14px',padding:'14px 16px',display:'flex',alignItems:'center',gap:'12px',cursor:'pointer',boxShadow:'0 2px 10px rgba(0,0,0,0.12)'}}>
           {/* Real gap found live-testing: the envelope glyph had no color
               set at all, so it rendered in the browser's default text
               color (near-black) against a solid-color banner where every
@@ -1391,48 +1384,11 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
           </div>
         ))}
       </div>
-      <SecLabel>{isEn?'Message board':'訊息板'}</SecLabel>
-      <Card>
-        <div style={{background:themeAccentXLight,padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,fontSize:'13px',fontWeight:500,color:themeAccent}}>◈ {isEn?'Alerts & updates':'警報與更新'}</div>
-        {activeAlerts.map((m,i)=>(
-          <div key={m.key||i} style={{padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,display:'flex',gap:'10px',alignItems:'flex-start'}}>
-            <div style={{width:8,height:8,borderRadius:'50%',background:m.dot,marginTop:'5px',flexShrink:0}}/>
-            <div style={{flex:1}}><div style={{fontSize:'12px',fontWeight:500}}>{m.title}</div><div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{m.body}</div></div>
-            <span onClick={()=>dismissAlert(m.key)} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0}} title={isEn?'Dismiss':'關閉'}>✕</span>
-          </div>
-        ))}
-        <div ref={messagesSectionRef} style={{padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,fontSize:'13px',fontWeight:500,color:themeAccent}}>◉ {isEn?'Messages':'訊息'}</div>
-        {messagesLoading&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Loading…':'載入中…'}</div>}
-        {!messagesLoading&&combinedMessages.length===0&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'No messages yet.':'暫無訊息。'}</div>}
-        {/* One merged, time-sorted list now, per your call - a doctor's
-            message and a reply on an insurance inquiry (PatientInquiryThread,
-            same shared inquiry_messages table) are both just a message,
-            not two separate categories in their own separately-ordered
-            blocks. Tapping either jumps straight into that conversation. */}
-        {combinedMessages.map((entry,i)=>entry.kind==='doctor'?(
-          <div key={entry.key} onClick={()=>handleOpenDoctorMsg(entry.data)} style={{padding:'10px 14px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer',background:entry.data.urgent&&!entry.data.read_by_patient?C.redLight:'transparent'}}>
-            <div style={{width:8,height:8,borderRadius:'50%',background:entry.data.urgent?C.red:(entry.unread?themeAccent:C.border),marginTop:'5px',flexShrink:0}}/>
-            <div style={{flex:1}}>
-              <div style={{display:'flex',alignItems:'center',gap:'6px'}}>
-                <span style={{fontSize:'12px',fontWeight:entry.unread?700:500}}>{entry.data.doctor_name}</span>
-                {entry.data.urgent&&<span style={{fontSize:'8px',background:C.red,color:'#fff',padding:'1px 6px',borderRadius:'20px',fontWeight:700,textTransform:'uppercase'}}>Urgent</span>}
-              </div>
-              <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.sender_type==='patient'?(isEn?'You: ':'您：')+entry.data.body:(entry.data.subject||entry.data.body)}</div>
-            </div>
-            <span style={{fontSize:'10px',color:C.textMuted,flexShrink:0}}>{new Date(entry.data.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}</span>
-            <span onClick={(e)=>{e.stopPropagation();handleDeleteConversation(entry.data)}} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0,marginLeft:'4px'}} title={isEn?'Delete conversation':'刪除對話'}>✕</span>
-          </div>
-        ):(
-          <div key={entry.key} onClick={()=>onOpenInquiry&&onOpenInquiry(entry.data.inquiryId)} style={{padding:'10px 14px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer'}}>
-            <div style={{width:8,height:8,borderRadius:'50%',background:themeAccent,marginTop:'5px',flexShrink:0}}/>
-            <div style={{flex:1}}>
-              <div style={{fontSize:'12px',fontWeight:700}}>{entry.data.planName||''}{entry.data.companyName?` - ${entry.data.companyName}`:''}</div>
-              <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.preview}</div>
-            </div>
-            <span style={{background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,borderRadius:'10px',minWidth:18,height:18,padding:'0 5px',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>{entry.data.count}</span>
-          </div>
-        ))}
-      </Card>
+      {/* Migrated into the bell icon's own panel (see notifOpen below),
+          per your call - this used to live here as a permanent on-page
+          board you had to scroll down to; the panel now covers it from
+          any screen instead, so it's no longer duplicated in both
+          places. */}
       <div style={{margin:'0 16px 16px',background:C.brownLight,border:`0.5px solid ${C.border}`,borderRadius:'14px',padding:'12px 14px',display:'flex',gap:'10px',alignItems:'center'}}>
         <span style={{color:C.brown}}>◇</span>
         <div>
@@ -1441,7 +1397,79 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
         </div>
       </div>
 
-      {openThread&&(
+      {/* Notifications panel - the bell icon's target. Per your call this
+          replaces the old always-on-page "Message board" Card above: same
+          two sections (undismissed alerts, then the merged doctor/
+          insurance-agent message list), just reachable as its own
+          slide-in panel from any screen, not only by scrolling down Home. */}
+      {/* Portal'd straight to <body> - this screen (HomeScreen) stays
+          mounted but CSS-hidden (display:none) behind whichever other
+          screen is actually showing, so the bell can open this panel's
+          live data from anywhere; without the portal, the panel would
+          render fine but inherit that same display:none and never
+          actually show up while on another screen. */}
+      {notifOpen&&typeof document!=='undefined'&&createPortal(
+        <div style={{position:'fixed',inset:0,zIndex:310,display:'flex',justifyContent:'flex-end'}} onClick={()=>onNotifOpenChange?.(false)}>
+          <style>{`@keyframes notifSlideIn{from{transform:translateX(100%)}to{transform:translateX(0)}}@keyframes notifFadeIn{from{opacity:0}to{opacity:1}}`}</style>
+          <div style={{position:'absolute',inset:0,background:'rgba(0,0,0,0.5)',animation:'notifFadeIn 0.2s ease'}}/>
+          <div onClick={e=>e.stopPropagation()} style={{position:'relative',background:C.beige,width:'88%',maxWidth:380,height:'100%',overflowY:'auto',boxShadow:'-6px 0 24px rgba(0,0,0,0.2)',animation:'notifSlideIn 0.25s ease'}}>
+            <div style={{position:'sticky',top:0,background:themeAccent,padding:'16px',display:'flex',alignItems:'center',justifyContent:'space-between',zIndex:1}}>
+              <div style={{fontSize:'15px',fontWeight:700,color:'#fff'}}>{isEn?'Notifications':'通知'}</div>
+              <div onClick={()=>onNotifOpenChange?.(false)} style={{width:28,height:28,borderRadius:'50%',background:'rgba(255,255,255,0.2)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',cursor:'pointer',fontSize:'13px'}}>✕</div>
+            </div>
+            <div style={{padding:'14px 14px 0'}}>
+              <Card>
+                <div style={{background:themeAccentXLight,padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,fontSize:'13px',fontWeight:500,color:themeAccent}}>◈ {isEn?'Alerts & updates':'警報與更新'}</div>
+                {activeAlerts.length===0&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Nothing new.':'沒有新內容。'}</div>}
+                {activeAlerts.map((m,i)=>(
+                  <div key={m.key||i} style={{padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,display:'flex',gap:'10px',alignItems:'flex-start'}}>
+                    <div style={{width:8,height:8,borderRadius:'50%',background:m.dot,marginTop:'5px',flexShrink:0}}/>
+                    <div style={{flex:1}}><div style={{fontSize:'12px',fontWeight:500}}>{m.title}</div><div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{m.body}</div></div>
+                    <span onClick={()=>dismissAlert(m.key)} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0}} title={isEn?'Dismiss':'關閉'}>✕</span>
+                  </div>
+                ))}
+                <div style={{padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,fontSize:'13px',fontWeight:500,color:themeAccent}}>◉ {isEn?'Messages':'訊息'}</div>
+                {messagesLoading&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Loading…':'載入中…'}</div>}
+                {!messagesLoading&&combinedMessages.length===0&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'No messages yet.':'暫無訊息。'}</div>}
+                {/* One merged, time-sorted list now, per your call - a doctor's
+                    message and a reply on an insurance inquiry (PatientInquiryThread,
+                    same shared inquiry_messages table) are both just a message,
+                    not two separate categories in their own separately-ordered
+                    blocks. Tapping either jumps straight into that conversation. */}
+                {combinedMessages.map((entry,i)=>entry.kind==='doctor'?(
+                  <div key={entry.key} onClick={()=>{handleOpenDoctorMsg(entry.data);onNotifOpenChange?.(false)}} style={{padding:'10px 14px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer',background:entry.data.urgent&&!entry.data.read_by_patient?C.redLight:'transparent'}}>
+                    <div style={{width:8,height:8,borderRadius:'50%',background:entry.data.urgent?C.red:(entry.unread?themeAccent:C.border),marginTop:'5px',flexShrink:0}}/>
+                    <div style={{flex:1}}>
+                      <div style={{display:'flex',alignItems:'center',gap:'6px'}}>
+                        <span style={{fontSize:'12px',fontWeight:entry.unread?700:500}}>{entry.data.doctor_name}</span>
+                        {entry.data.urgent&&<span style={{fontSize:'8px',background:C.red,color:'#fff',padding:'1px 6px',borderRadius:'20px',fontWeight:700,textTransform:'uppercase'}}>Urgent</span>}
+                      </div>
+                      <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.sender_type==='patient'?(isEn?'You: ':'您：')+entry.data.body:(entry.data.subject||entry.data.body)}</div>
+                    </div>
+                    <span style={{fontSize:'10px',color:C.textMuted,flexShrink:0}}>{new Date(entry.data.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}</span>
+                    <span onClick={(e)=>{e.stopPropagation();handleDeleteConversation(entry.data)}} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0,marginLeft:'4px'}} title={isEn?'Delete conversation':'刪除對話'}>✕</span>
+                  </div>
+                ):(
+                  <div key={entry.key} onClick={()=>{onOpenInquiry&&onOpenInquiry(entry.data.inquiryId);onNotifOpenChange?.(false)}} style={{padding:'10px 14px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer'}}>
+                    <div style={{width:8,height:8,borderRadius:'50%',background:themeAccent,marginTop:'5px',flexShrink:0}}/>
+                    <div style={{flex:1}}>
+                      <div style={{fontSize:'12px',fontWeight:700}}>{entry.data.planName||''}{entry.data.companyName?` - ${entry.data.companyName}`:''}</div>
+                      <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.preview}</div>
+                    </div>
+                    <span style={{background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,borderRadius:'10px',minWidth:18,height:18,padding:'0 5px',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>{entry.data.count}</span>
+                  </div>
+                ))}
+              </Card>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Same portal reasoning as the notifications panel above - a
+          message tapped inside that panel while on another screen opens
+          this, so it needs to escape HomeScreen's hidden subtree too. */}
+      {openThread&&typeof document!=='undefined'&&createPortal(
         <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:300,display:'flex',alignItems:'flex-end',justifyContent:'center'}} onClick={()=>setOpenThread(null)}>
           <div onClick={e=>e.stopPropagation()} style={{background:C.cream,borderRadius:'20px 20px 0 0',width:'100%',maxWidth:440,padding:'20px',maxHeight:'85vh',overflowY:'auto'}}>
             <div onClick={()=>setOpenThread(null)} style={{fontSize:'12px',color:themeAccent,cursor:'pointer',marginBottom:'14px'}}>{isEn?'← Close':'← 關閉'}</div>
@@ -1470,7 +1498,8 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
               </Card>
             ))}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {showAccessRequestsModal&&(
@@ -12723,12 +12752,13 @@ export default function PatientApp({ liveData={} }) {
   const [screen,setScreen]=useState('home')
   // Bell icon badge - Home already computes the one real combined count
   // (undismissed alerts + unread doctor/insurance messages), it just
-  // reports it up here so the number is visible from every screen, not
-  // only while scrolled to Home's own Message board. scrollToMessages
-  // is a counter (not a boolean) so tapping the bell twice in a row -
-  // already on Home, nothing else changed - still re-triggers the scroll.
+  // reports it up here so the number is visible from every screen. Home
+  // itself now stays mounted (just hidden) behind every other screen
+  // instead of unmounting, so this count and the panel below both stay
+  // live regardless of which screen is actually showing - it used to
+  // only refresh again once you scrolled back to Home.
   const [notificationCount,setNotificationCount]=useState(0)
-  const [scrollToMessages,setScrollToMessages]=useState(0)
+  const [notifOpen,setNotifOpen]=useState(false)
   // Calendar's "View record" deep-links into Records: land on the real
   // record (expanded, real PDF triggered) instead of a second, weaker
   // summary living inside Calendar itself.
@@ -13114,13 +13144,13 @@ export default function PatientApp({ liveData={} }) {
           ))}
         </div>
         {/* Bell - one numbered entry point for everything Home's own
-            Message board already tracks (undismissed alerts + unread
-            doctor/insurance messages), reachable from any screen instead
-            of only by scrolling down Home. Jumps to Home and scrolls
-            straight to that section rather than duplicating it as a
-            separate screen. */}
-        {signedInPatient&&<div onClick={()=>{setScreen('home');setScrollToMessages(n=>n+1)}} style={{position:'relative',width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.18)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',cursor:'pointer',flexShrink:0,marginLeft:'8px',fontSize:'15px'}} title={isEn?'Notifications':'通知'}>
-          🔔
+            alerts+messages feed already tracks (undismissed alerts +
+            unread doctor/insurance messages), reachable from any screen.
+            Per your call: opens as its own panel over whatever screen
+            you're on, rather than navigating to Home and scrolling down
+            to a board embedded in its feed. */}
+        {signedInPatient&&<div onClick={()=>setNotifOpen(true)} style={{position:'relative',width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.18)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',cursor:'pointer',flexShrink:0,marginLeft:'8px'}} title={isEn?'Notifications':'通知'}>
+          <Icon name="bell" size={16}/>
           {notificationCount>0&&<span style={{position:'absolute',top:-3,right:-3,background:C.red,color:'#fff',fontSize:'9px',fontWeight:700,borderRadius:'10px',minWidth:16,height:16,padding:'0 3px',display:'flex',alignItems:'center',justifyContent:'center',lineHeight:1}}>{notificationCount>99?'99+':notificationCount}</span>}
         </div>}
         {/* Instagram-style profile switcher entry point - tap your own
@@ -13130,11 +13160,17 @@ export default function PatientApp({ liveData={} }) {
         {signedInPatient&&<div onClick={()=>setSwitcherOpen(true)} style={{width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.9)',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'13px',color:themeAccent,cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>{(patient.preferred_name||patient.full_name||'?')[0]}</div>}
       </div>
       <div data-app-scroll-root style={{flex:1,overflowY:'auto'}}>
-        {screen==='home'&&<HomeScreen onNav={setScreen} onOpenInquiry={(id)=>{setDeepLinkInquiryId(id);setScreen('insurance')}} isEn={isEn} onOpenEmergencySetup={()=>setEmergencyOpen(true)} onOpenShare={()=>setShareOpen(true)} onOpenSignUp={()=>{setSignedInPatient(null);setShowGate(true)}} emergencyConsented={emergencyConsented} patient={patient} appointments={liveAppointments} claims={liveClaims} onRefreshData={loadRealData} themeAccent={themeAccent} themeAccentMid={themeAccentMid} themeAccentLight={themeAccentLight} themeAccentXLight={themeAccentXLight} bumpActive={bumpActive} onSwitchToPatient={switchToPatient} onNotificationCountChange={setNotificationCount} scrollToMessagesTrigger={scrollToMessages} onPatientUpdated={async()=>{
+        {/* Kept mounted (just hidden) instead of unmounting on every other
+            screen - per your call, the bell's panel needs to open with
+            live data from anywhere, not only once you've scrolled back to
+            Home and its effects have re-run. */}
+        <div style={{display:screen==='home'?'block':'none'}}>
+        <HomeScreen onNav={setScreen} onOpenInquiry={(id)=>{setDeepLinkInquiryId(id);setScreen('insurance')}} isEn={isEn} onOpenEmergencySetup={()=>setEmergencyOpen(true)} onOpenShare={()=>setShareOpen(true)} onOpenSignUp={()=>{setSignedInPatient(null);setShowGate(true)}} emergencyConsented={emergencyConsented} patient={patient} appointments={liveAppointments} claims={liveClaims} onRefreshData={loadRealData} themeAccent={themeAccent} themeAccentMid={themeAccentMid} themeAccentLight={themeAccentLight} themeAccentXLight={themeAccentXLight} bumpActive={bumpActive} onSwitchToPatient={switchToPatient} onNotificationCountChange={setNotificationCount} notifOpen={notifOpen} onNotifOpenChange={setNotifOpen} onPatientUpdated={async()=>{
           if (!signedInPatient?.id) return
           const { data } = await supabase.from('patients').select('*').eq('id', signedInPatient.id).maybeSingle()
           if (data) setSignedInPatient(data)
-        }}/>}
+        }}/>
+        </div>
         {screen==='records'&&<RecordsScreen isEn={isEn} records={liveRecords} conditions={liveConditions} vaccinations={liveVaccinations} patient={patient} transactions={liveTransactions} referrals={liveReferrals} onShareBundle={(ids)=>{setShareRecordIds(ids);setShareOpen(true)}} deepLinkRecordId={deepLinkRecordId} onConsumeDeepLink={()=>setDeepLinkRecordId(null)}/>}
         {screen==='doctors'&&<DoctorsScreen isEn={isEn} patient={patient}/>}
         {screen==='healthcolumn'&&<HealthColumnScreen isEn={isEn} patient={patient} onNav={setScreen}/>}
