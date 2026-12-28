@@ -1249,7 +1249,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
           <div>
             <div style={{fontSize:'17px',fontWeight:500,color:'#fff'}}>{isEn?`Good morning, ${patient?.preferred_name || patient?.full_name?.split(',')[1]?.trim() || patient?.full_name?.split(' ')[0] || 'there'}`:`早晨，${patient?.preferred_name || patient?.full_name || ''}`}</div>
             <div style={{fontSize:'13px',color:'rgba(255,255,255,0.8)',marginTop:'2px'}}>{isEn?'Your health passport':'您的健康護照'}</div>
-            <div style={{fontSize:'10px',color:'rgba(255,255,255,0.6)',marginTop:'6px',letterSpacing:'1px'}}>{patient?.medsa_id||'—'} · Verified ✓</div>
+            <div style={{fontSize:'10px',color:'rgba(255,255,255,0.6)',marginTop:'6px',letterSpacing:'1px'}}>{patient?.medsa_id||'—'} · Verified ✓{patient?.is_disabled?' · Disabled':''}</div>
             {onOpenSignUp&&<div onClick={(e)=>{e.stopPropagation();onOpenSignUp()}} style={{fontSize:'10px',color:'rgba(255,255,255,0.7)',marginTop:'6px',textDecoration:'underline',cursor:'pointer'}}>{isEn?'Not you? Claim or register a profile':'不是您？認領或註冊個人檔案'}</div>}
           </div>
           {/* Emergency card status badge */}
@@ -11719,19 +11719,23 @@ function ProfileSwitcherModal({ open, onClose, activePatient, onSwitch, onAddChi
           // currently viewing. A kid dependent reads as yellow (a kid
           // always follows a parent, so no separate "dependent" signal is
           // needed - yellow alone is different enough from green); any
-          // OTHER dependent (parent, elderly, disabled) reads as light
-          // green specifically to flag "not the main profile," since
-          // those don't carry an obviously-a-kid visual cue otherwise.
+          // OTHER dependent (parent, elderly, disabled) reads as blue,
+          // per your call - disability itself isn't a color (it can land
+          // on a kid, a dependent, or the account holder alike), it's the
+          // separate "Disabled" label below.
           const isDependentRow = !!p.parent_patient_id
           const isKidRow = isDependentRow && (p.dependent_relationship==null || p.dependent_relationship==='child')
           const locked = isLocked(idx)
           const relLabel = DEPENDENT_RELATIONSHIPS.find(r=>r.value===p.dependent_relationship)?.label || 'Dependent'
           return (
             <div key={p.id} onClick={()=>{ if (locked) { handleSubscribeGuardian(); return } onSwitch(p);onClose()}} style={{display:'flex',alignItems:'center',gap:'12px',padding:'10px 6px',cursor:'pointer',background:p.id===activePatient.id?__theme.accentXLight:'transparent',borderRadius:'10px',opacity:locked?0.55:1}}>
-              <div style={{width:40,height:40,borderRadius:'50%',background:isKidRow?'#FFF3CD':isDependentRow?'#E3F3EA':C.greenLight,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'15px',color:isKidRow?'#E8A400':isDependentRow?'#43A879':C.green,flexShrink:0}}>{(p.preferred_name||p.full_name||'?')[0]}</div>
+              <div style={{width:40,height:40,borderRadius:'50%',background:isKidRow?'#FFF3CD':isDependentRow?'#DCEBFA':C.greenLight,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'15px',color:isKidRow?'#E8A400':isDependentRow?'#2E7BC4':C.green,flexShrink:0}}>{(p.preferred_name||p.full_name||'?')[0]}</div>
               <div style={{flex:1,minWidth:0}}>
                 <div style={{fontSize:'14px',fontWeight:600,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{p.preferred_name||p.full_name}</div>
-                <div style={{fontSize:'11px',color:C.textMuted}}>{locked?'Locked - needs Medsa Guardian':isDependentRow?relLabel:'You'}</div>
+                <div style={{fontSize:'11px',color:C.textMuted,display:'flex',alignItems:'center',gap:'6px'}}>
+                  <span>{locked?'Locked - needs Medsa Guardian':isDependentRow?relLabel:'You'}</span>
+                  {p.is_disabled&&<span style={{fontSize:'10px',fontWeight:700,color:C.purple,background:C.purpleLight,borderRadius:'5px',padding:'1px 6px',flexShrink:0}}>Disabled</span>}
+                </div>
               </div>
               {/* Multi-guardian (Oct 22) - any guardian who can see this
                   dependent can invite another caregiver into it, same way
@@ -13031,10 +13035,10 @@ export default function PatientApp({ liveData={} }) {
   // original two, with every white-text label on it now bold (see the
   // claims-tab and unread-banner changes) rather than leaning on color
   // alone for legibility.
-  const themeAccent = isKidDependent ? '#E8A400' : isOtherDependent ? '#43A879' : bumpActive ? '#DE6A93' : C.green
-  const themeAccentMid = isKidDependent ? '#F5C242' : isOtherDependent ? '#6FC89D' : bumpActive ? '#EC9FBB' : C.greenMid
-  const themeAccentLight = isKidDependent ? '#FFF3CD' : isOtherDependent ? '#E3F3EA' : bumpActive ? '#FCE4EC' : C.greenLight
-  const themeAccentXLight = isKidDependent ? '#FFFBF0' : isOtherDependent ? '#F3FAF6' : bumpActive ? '#FFF5F8' : C.greenXLight
+  const themeAccent = isKidDependent ? '#E8A400' : isOtherDependent ? '#2E7BC4' : bumpActive ? '#DE6A93' : C.green
+  const themeAccentMid = isKidDependent ? '#F5C242' : isOtherDependent ? '#6BA8DE' : bumpActive ? '#EC9FBB' : C.greenMid
+  const themeAccentLight = isKidDependent ? '#FFF3CD' : isOtherDependent ? '#DCEBFA' : bumpActive ? '#FCE4EC' : C.greenLight
+  const themeAccentXLight = isKidDependent ? '#FFFBF0' : isOtherDependent ? '#F0F7FD' : bumpActive ? '#FFF5F8' : C.greenXLight
 
   // Real bug found live-testing: Bump is only ever started from inside
   // Account Settings, but Stripe's redirect back lands on a fresh page
