@@ -1400,8 +1400,11 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
       {/* Notifications panel - the bell icon's target. Per your call this
           replaces the old always-on-page "Message board" Card above: same
           two sections (undismissed alerts, then the merged doctor/
-          insurance-agent message list), just reachable as its own
-          slide-in panel from any screen, not only by scrolling down Home. */}
+          insurance-agent message list), reachable as a floating bubble
+          anchored near the bell, not a full-height sidebar - redesigned
+          per your reference (dropdown-style, blurred backdrop) but in
+          Medsa's own white/themeAccent palette rather than the dark
+          reference theme, which was a layout reference only. */}
       {/* Portal'd straight to <body> - this screen (HomeScreen) stays
           mounted but CSS-hidden (display:none) behind whichever other
           screen is actually showing, so the bell can open this panel's
@@ -1409,57 +1412,59 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
           render fine but inherit that same display:none and never
           actually show up while on another screen. */}
       {notifOpen&&typeof document!=='undefined'&&createPortal(
-        <div style={{position:'fixed',inset:0,zIndex:310,display:'flex',justifyContent:'flex-end'}} onClick={()=>onNotifOpenChange?.(false)}>
-          <style>{`@keyframes notifSlideIn{from{transform:translateX(100%)}to{transform:translateX(0)}}@keyframes notifFadeIn{from{opacity:0}to{opacity:1}}`}</style>
-          <div style={{position:'absolute',inset:0,background:'rgba(0,0,0,0.5)',animation:'notifFadeIn 0.2s ease'}}/>
-          <div onClick={e=>e.stopPropagation()} style={{position:'relative',background:C.beige,width:'88%',maxWidth:380,height:'100%',overflowY:'auto',boxShadow:'-6px 0 24px rgba(0,0,0,0.2)',animation:'notifSlideIn 0.25s ease'}}>
-            <div style={{position:'sticky',top:0,background:themeAccent,padding:'16px',display:'flex',alignItems:'center',justifyContent:'space-between',zIndex:1}}>
-              <div style={{fontSize:'15px',fontWeight:700,color:'#fff'}}>{isEn?'Notifications':'通知'}</div>
-              <div onClick={()=>onNotifOpenChange?.(false)} style={{width:28,height:28,borderRadius:'50%',background:'rgba(255,255,255,0.2)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',cursor:'pointer',fontSize:'13px'}}>✕</div>
+        <div style={{position:'fixed',inset:0,zIndex:310}} onClick={()=>onNotifOpenChange?.(false)}>
+          <style>{`@keyframes notifPopIn{from{opacity:0;transform:scale(0.92) translateY(-10px)}to{opacity:1;transform:scale(1) translateY(0)}}@keyframes notifBackdropIn{from{opacity:0}to{opacity:1}}`}</style>
+          <div style={{position:'absolute',inset:0,background:'rgba(255,255,255,0.35)',backdropFilter:'blur(10px)',WebkitBackdropFilter:'blur(10px)',animation:'notifBackdropIn 0.18s ease'}}/>
+          {/* Positioned under the bell, which sits near the right edge of
+              the app's own 440px-max-width centered column - re-centers
+              on a wide (desktop) viewport, pins to the real edge on a
+              phone-width one. */}
+          <div onClick={e=>e.stopPropagation()} style={{position:'absolute',top:'62px',right:'max(16px, calc(50vw - 204px))',width:'min(90vw, 340px)',maxHeight:'min(72vh, 520px)',background:'#fff',borderRadius:'20px',overflow:'hidden',display:'flex',flexDirection:'column',boxShadow:'0 16px 44px rgba(0,0,0,0.2), 0 2px 10px rgba(0,0,0,0.08)',transformOrigin:'top right',animation:'notifPopIn 0.2s cubic-bezier(0.22,1,0.36,1)'}}>
+            <div style={{padding:'14px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',flexShrink:0,background:`linear-gradient(135deg,${themeAccent} 0%,${themeAccentMid} 100%)`}}>
+              <div style={{fontSize:'14px',fontWeight:700,color:'#fff'}}>{isEn?'Notifications':'通知'}</div>
+              <div onClick={()=>onNotifOpenChange?.(false)} style={{width:24,height:24,borderRadius:'50%',background:'rgba(255,255,255,0.22)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',cursor:'pointer',fontSize:'12px'}}>✕</div>
             </div>
-            <div style={{padding:'14px 14px 0'}}>
-              <Card>
-                <div style={{background:themeAccentXLight,padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,fontSize:'13px',fontWeight:500,color:themeAccent}}>◈ {isEn?'Alerts & updates':'警報與更新'}</div>
-                {activeAlerts.length===0&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Nothing new.':'沒有新內容。'}</div>}
-                {activeAlerts.map((m,i)=>(
-                  <div key={m.key||i} style={{padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,display:'flex',gap:'10px',alignItems:'flex-start'}}>
-                    <div style={{width:8,height:8,borderRadius:'50%',background:m.dot,marginTop:'5px',flexShrink:0}}/>
-                    <div style={{flex:1}}><div style={{fontSize:'12px',fontWeight:500}}>{m.title}</div><div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{m.body}</div></div>
-                    <span onClick={()=>dismissAlert(m.key)} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0}} title={isEn?'Dismiss':'關閉'}>✕</span>
-                  </div>
-                ))}
-                <div style={{padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,fontSize:'13px',fontWeight:500,color:themeAccent}}>◉ {isEn?'Messages':'訊息'}</div>
-                {messagesLoading&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Loading…':'載入中…'}</div>}
-                {!messagesLoading&&combinedMessages.length===0&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'No messages yet.':'暫無訊息。'}</div>}
-                {/* One merged, time-sorted list now, per your call - a doctor's
-                    message and a reply on an insurance inquiry (PatientInquiryThread,
-                    same shared inquiry_messages table) are both just a message,
-                    not two separate categories in their own separately-ordered
-                    blocks. Tapping either jumps straight into that conversation. */}
-                {combinedMessages.map((entry,i)=>entry.kind==='doctor'?(
-                  <div key={entry.key} onClick={()=>{handleOpenDoctorMsg(entry.data);onNotifOpenChange?.(false)}} style={{padding:'10px 14px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer',background:entry.data.urgent&&!entry.data.read_by_patient?C.redLight:'transparent'}}>
-                    <div style={{width:8,height:8,borderRadius:'50%',background:entry.data.urgent?C.red:(entry.unread?themeAccent:C.border),marginTop:'5px',flexShrink:0}}/>
-                    <div style={{flex:1}}>
-                      <div style={{display:'flex',alignItems:'center',gap:'6px'}}>
-                        <span style={{fontSize:'12px',fontWeight:entry.unread?700:500}}>{entry.data.doctor_name}</span>
-                        {entry.data.urgent&&<span style={{fontSize:'8px',background:C.red,color:'#fff',padding:'1px 6px',borderRadius:'20px',fontWeight:700,textTransform:'uppercase'}}>Urgent</span>}
-                      </div>
-                      <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.sender_type==='patient'?(isEn?'You: ':'您：')+entry.data.body:(entry.data.subject||entry.data.body)}</div>
+            <div style={{overflowY:'auto',flex:1,background:'#fff'}}>
+              <div style={{background:themeAccentXLight,padding:'9px 16px',fontSize:'12px',fontWeight:600,color:themeAccent}}>◈ {isEn?'Alerts & updates':'警報與更新'}</div>
+              {activeAlerts.length===0&&<div style={{padding:'16px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Nothing new.':'沒有新內容。'}</div>}
+              {activeAlerts.map((m,i)=>(
+                <div key={m.key||i} style={{padding:'10px 16px',borderBottom:`0.5px solid ${C.border}`,display:'flex',gap:'10px',alignItems:'flex-start'}}>
+                  <div style={{width:8,height:8,borderRadius:'50%',background:m.dot,marginTop:'5px',flexShrink:0}}/>
+                  <div style={{flex:1}}><div style={{fontSize:'12px',fontWeight:500}}>{m.title}</div><div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{m.body}</div></div>
+                  <span onClick={()=>dismissAlert(m.key)} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0}} title={isEn?'Dismiss':'關閉'}>✕</span>
+                </div>
+              ))}
+              <div style={{background:themeAccentXLight,padding:'9px 16px',fontSize:'12px',fontWeight:600,color:themeAccent}}>◉ {isEn?'Messages':'訊息'}</div>
+              {messagesLoading&&<div style={{padding:'16px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Loading…':'載入中…'}</div>}
+              {!messagesLoading&&combinedMessages.length===0&&<div style={{padding:'16px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'No messages yet.':'暫無訊息。'}</div>}
+              {/* One merged, time-sorted list now, per your call - a doctor's
+                  message and a reply on an insurance inquiry (PatientInquiryThread,
+                  same shared inquiry_messages table) are both just a message,
+                  not two separate categories in their own separately-ordered
+                  blocks. Tapping either jumps straight into that conversation. */}
+              {combinedMessages.map((entry,i)=>entry.kind==='doctor'?(
+                <div key={entry.key} onClick={()=>{handleOpenDoctorMsg(entry.data);onNotifOpenChange?.(false)}} style={{padding:'10px 16px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer',background:entry.data.urgent&&!entry.data.read_by_patient?C.redLight:'transparent'}}>
+                  <div style={{width:8,height:8,borderRadius:'50%',background:entry.data.urgent?C.red:(entry.unread?themeAccent:C.border),marginTop:'5px',flexShrink:0}}/>
+                  <div style={{flex:1}}>
+                    <div style={{display:'flex',alignItems:'center',gap:'6px'}}>
+                      <span style={{fontSize:'12px',fontWeight:entry.unread?700:500}}>{entry.data.doctor_name}</span>
+                      {entry.data.urgent&&<span style={{fontSize:'8px',background:C.red,color:'#fff',padding:'1px 6px',borderRadius:'20px',fontWeight:700,textTransform:'uppercase'}}>Urgent</span>}
                     </div>
-                    <span style={{fontSize:'10px',color:C.textMuted,flexShrink:0}}>{new Date(entry.data.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}</span>
-                    <span onClick={(e)=>{e.stopPropagation();handleDeleteConversation(entry.data)}} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0,marginLeft:'4px'}} title={isEn?'Delete conversation':'刪除對話'}>✕</span>
+                    <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.sender_type==='patient'?(isEn?'You: ':'您：')+entry.data.body:(entry.data.subject||entry.data.body)}</div>
                   </div>
-                ):(
-                  <div key={entry.key} onClick={()=>{onOpenInquiry&&onOpenInquiry(entry.data.inquiryId);onNotifOpenChange?.(false)}} style={{padding:'10px 14px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer'}}>
-                    <div style={{width:8,height:8,borderRadius:'50%',background:themeAccent,marginTop:'5px',flexShrink:0}}/>
-                    <div style={{flex:1}}>
-                      <div style={{fontSize:'12px',fontWeight:700}}>{entry.data.planName||''}{entry.data.companyName?` - ${entry.data.companyName}`:''}</div>
-                      <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.preview}</div>
-                    </div>
-                    <span style={{background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,borderRadius:'10px',minWidth:18,height:18,padding:'0 5px',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>{entry.data.count}</span>
+                  <span style={{fontSize:'10px',color:C.textMuted,flexShrink:0}}>{new Date(entry.data.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}</span>
+                  <span onClick={(e)=>{e.stopPropagation();handleDeleteConversation(entry.data)}} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0,marginLeft:'4px'}} title={isEn?'Delete conversation':'刪除對話'}>✕</span>
+                </div>
+              ):(
+                <div key={entry.key} onClick={()=>{onOpenInquiry&&onOpenInquiry(entry.data.inquiryId);onNotifOpenChange?.(false)}} style={{padding:'10px 16px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer'}}>
+                  <div style={{width:8,height:8,borderRadius:'50%',background:themeAccent,marginTop:'5px',flexShrink:0}}/>
+                  <div style={{flex:1}}>
+                    <div style={{fontSize:'12px',fontWeight:700}}>{entry.data.planName||''}{entry.data.companyName?` - ${entry.data.companyName}`:''}</div>
+                    <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.preview}</div>
                   </div>
-                ))}
-              </Card>
+                  <span style={{background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,borderRadius:'10px',minWidth:18,height:18,padding:'0 5px',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>{entry.data.count}</span>
+                </div>
+              ))}
             </div>
           </div>
         </div>,
