@@ -541,7 +541,7 @@ function AlertBubble({ alert, isEn, onDismiss }) {
   )
 }
 
-function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenShare, onOpenSignUp, emergencyConsented, patient={}, appointments=[], claims=[], onRefreshData, themeAccent=C.green, themeAccentMid=C.greenMid, themeAccentLight=C.greenLight, themeAccentXLight=C.greenXLight, bumpActive=false, onPatientUpdated, onSwitchToPatient }) {
+function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenShare, onOpenSignUp, emergencyConsented, patient={}, appointments=[], claims=[], onRefreshData, themeAccent=C.green, themeAccentMid=C.greenMid, themeAccentLight=C.greenLight, themeAccentXLight=C.greenXLight, bumpActive=false, onPatientUpdated, onSwitchToPatient, onNotificationCountChange, scrollToMessagesTrigger }) {
   // Live queue position - reads from the real `clinic_queue` table that
   // ClinicOpsApp writes to on check-in, so this updates the moment front
   // desk checks the patient in, and clears once their status is no longer
@@ -1073,6 +1073,22 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
     body: isEn?n.body_en:n.body_zh,
   }))
   const activeAlerts = realAlerts.filter(a => !dismissedAlertKeys.has(a.key))
+
+  // Reports a single combined count up to the app shell's bell icon -
+  // this is the one place that already computes every piece (alerts,
+  // doctor messages, insurance inquiry messages), so the shell doesn't
+  // need its own separate queries just to show a badge number. Runs
+  // whenever any of these change, including on refreshHomeData/polling.
+  useEffect(() => {
+    onNotificationCountChange?.(activeAlerts.length + urgentMessages.length + totalUnreadMessages)
+  }, [activeAlerts.length, urgentMessages.length, totalUnreadMessages])
+
+  // Lets the bell icon (in the app shell, outside this screen) jump
+  // straight to the Message board below, since that's where every
+  // alert and message this count represents actually lives.
+  useEffect(() => {
+    if (scrollToMessagesTrigger) messagesSectionRef.current?.scrollIntoView({ behavior:'smooth', block:'start' })
+  }, [scrollToMessagesTrigger])
 
   return (
     <PullToRefresh onRefresh={refreshHomeData}>
@@ -6185,6 +6201,14 @@ function InsuranceScreen({ isEn, claims=[], patient={}, records=[], deepLinkInqu
   function toggleCompare(id) {
     setCompareIds(ids => ids.includes(id) ? ids.filter(x=>x!==id) : ids.length>=4 ? ids : [...ids, id])
   }
+  // Real gap: this is a conditional return inside the same mounted
+  // screen, not a tab switch, so the app's single shared scroll
+  // container (data-app-scroll-root) kept whatever scroll position the
+  // plan-browsing list was at - the table could open off-screen below
+  // the fold with nothing visibly different having happened.
+  useEffect(() => {
+    if (compareOpen) document.querySelector('[data-app-scroll-root]')?.scrollTo({ top: 0 })
+  }, [compareOpen])
 
   useEffect(() => {
     async function loadPlansAndMatch() {
@@ -6307,7 +6331,13 @@ function InsuranceScreen({ isEn, claims=[], patient={}, records=[], deepLinkInqu
         if (a.sponsored !== b.sponsored) return b.sponsored ? 1 : -1
         return (b.isMatched?1:0) - (a.isMatched?1:0)
       })
-      setPlans(mapped)
+      // Per your call - a plan with no real pricing tiers has no
+      // sellable relationship with Medsa at all (noTiersAtAll above), so
+      // it shouldn't be listed to browse/compare/search in the first
+      // place, not shown and then redirected to the insurer's own
+      // contact once opened. Kept filterable by patientConditions etc.
+      // above since that logic still runs the same either way.
+      setPlans(mapped.filter(p => !p.noTiersAtAll))
       setPlansLoading(false)
     }
     loadPlansAndMatch()
@@ -12691,6 +12721,14 @@ export default function PatientApp({ liveData={} }) {
   }, [])
 
   const [screen,setScreen]=useState('home')
+  // Bell icon badge - Home already computes the one real combined count
+  // (undismissed alerts + unread doctor/insurance messages), it just
+  // reports it up here so the number is visible from every screen, not
+  // only while scrolled to Home's own Message board. scrollToMessages
+  // is a counter (not a boolean) so tapping the bell twice in a row -
+  // already on Home, nothing else changed - still re-triggers the scroll.
+  const [notificationCount,setNotificationCount]=useState(0)
+  const [scrollToMessages,setScrollToMessages]=useState(0)
   // Calendar's "View record" deep-links into Records: land on the real
   // record (expanded, real PDF triggered) instead of a second, weaker
   // summary living inside Calendar itself.
@@ -13075,6 +13113,16 @@ export default function PatientApp({ liveData={} }) {
             <button key={code} onClick={()=>setLang(code)} style={{background:lang===code?'rgba(255,255,255,0.9)':'transparent',color:lang===code?themeAccent:'#fff',border:'none',fontSize:'11px',fontWeight:600,padding:'4px 10px',borderRadius:'18px',cursor:'pointer'}}>{label}</button>
           ))}
         </div>
+        {/* Bell - one numbered entry point for everything Home's own
+            Message board already tracks (undismissed alerts + unread
+            doctor/insurance messages), reachable from any screen instead
+            of only by scrolling down Home. Jumps to Home and scrolls
+            straight to that section rather than duplicating it as a
+            separate screen. */}
+        {signedInPatient&&<div onClick={()=>{setScreen('home');setScrollToMessages(n=>n+1)}} style={{position:'relative',width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.18)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',cursor:'pointer',flexShrink:0,marginLeft:'8px',fontSize:'15px'}} title={isEn?'Notifications':'通知'}>
+          🔔
+          {notificationCount>0&&<span style={{position:'absolute',top:-3,right:-3,background:C.red,color:'#fff',fontSize:'9px',fontWeight:700,borderRadius:'10px',minWidth:16,height:16,padding:'0 3px',display:'flex',alignItems:'center',justifyContent:'center',lineHeight:1}}>{notificationCount>99?'99+':notificationCount}</span>}
+        </div>}
         {/* Instagram-style profile switcher entry point - tap your own
             avatar to switch into a linked dependent profile or add one.
             Only shown for a real signed-in account (switching makes no
@@ -13082,7 +13130,7 @@ export default function PatientApp({ liveData={} }) {
         {signedInPatient&&<div onClick={()=>setSwitcherOpen(true)} style={{width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.9)',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'13px',color:themeAccent,cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>{(patient.preferred_name||patient.full_name||'?')[0]}</div>}
       </div>
       <div data-app-scroll-root style={{flex:1,overflowY:'auto'}}>
-        {screen==='home'&&<HomeScreen onNav={setScreen} onOpenInquiry={(id)=>{setDeepLinkInquiryId(id);setScreen('insurance')}} isEn={isEn} onOpenEmergencySetup={()=>setEmergencyOpen(true)} onOpenShare={()=>setShareOpen(true)} onOpenSignUp={()=>{setSignedInPatient(null);setShowGate(true)}} emergencyConsented={emergencyConsented} patient={patient} appointments={liveAppointments} claims={liveClaims} onRefreshData={loadRealData} themeAccent={themeAccent} themeAccentMid={themeAccentMid} themeAccentLight={themeAccentLight} themeAccentXLight={themeAccentXLight} bumpActive={bumpActive} onSwitchToPatient={switchToPatient} onPatientUpdated={async()=>{
+        {screen==='home'&&<HomeScreen onNav={setScreen} onOpenInquiry={(id)=>{setDeepLinkInquiryId(id);setScreen('insurance')}} isEn={isEn} onOpenEmergencySetup={()=>setEmergencyOpen(true)} onOpenShare={()=>setShareOpen(true)} onOpenSignUp={()=>{setSignedInPatient(null);setShowGate(true)}} emergencyConsented={emergencyConsented} patient={patient} appointments={liveAppointments} claims={liveClaims} onRefreshData={loadRealData} themeAccent={themeAccent} themeAccentMid={themeAccentMid} themeAccentLight={themeAccentLight} themeAccentXLight={themeAccentXLight} bumpActive={bumpActive} onSwitchToPatient={switchToPatient} onNotificationCountChange={setNotificationCount} scrollToMessagesTrigger={scrollToMessages} onPatientUpdated={async()=>{
           if (!signedInPatient?.id) return
           const { data } = await supabase.from('patients').select('*').eq('id', signedInPatient.id).maybeSingle()
           if (data) setSignedInPatient(data)
