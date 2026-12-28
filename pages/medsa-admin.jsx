@@ -1581,20 +1581,56 @@ function CompanyPlansManager({ company, onBack }) {
 // leaving just stops being able to send from that domain, which Medsa
 // never has to manage. fd.gov.hk/ha.org.hk are pre-seeded as the two
 // government services already trusted before this existed.
+function generateTempPassword() {
+  const words = ['Coral','Willow','Amber','Cedar','Harbor','Lotus','Maple','Ridge','Delta','Ember']
+  const word = words[Math.floor(Math.random()*words.length)]
+  const digits = Math.floor(1000 + Math.random()*9000)
+  const symbols = ['!','#','$','%','*']
+  const symbol = symbols[Math.floor(Math.random()*symbols.length)]
+  return `${word}${digits}${symbol}`
+}
+
 function ScanDomainsTab() {
   const [domains, setDomains] = useState([])
+  const [accounts, setAccounts] = useState([])
   const [loading, setLoading] = useState(true)
   const [form, setForm] = useState({ domain:'', institutionName:'', verifiedBy:'', expiryDate:'' })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
+  const [creatingLoginFor, setCreatingLoginFor] = useState(null)
+  const [newLoginId, setNewLoginId] = useState('')
+  const [newLoginResult, setNewLoginResult] = useState(null)
+  const [creatingLogin, setCreatingLogin] = useState(false)
+  const [createLoginError, setCreateLoginError] = useState(null)
 
   async function load() {
     setLoading(true)
-    const { data } = await supabase.from('contracted_scan_domains').select('*').order('created_at',{ascending:false})
-    setDomains(data||[])
+    const [{ data: d }, { data: a }] = await Promise.all([
+      supabase.from('contracted_scan_domains').select('*').order('created_at',{ascending:false}),
+      supabase.from('institution_accounts').select('id, contracted_scan_domain_id, login_identifier, must_reset_password'),
+    ])
+    setDomains(d||[])
+    setAccounts(a||[])
     setLoading(false)
   }
   useEffect(() => { load() }, [])
+
+  // Per your call - self-serve, one login per institution, created here
+  // once the contract is signed, handed off for the institution to
+  // onboard/offboard its own staff at pages/institution-portal.jsx.
+  async function handleCreateLogin(domainId) {
+    if (!newLoginId.trim()) { setCreateLoginError('A login identifier is required.'); return }
+    setCreatingLogin(true); setCreateLoginError(null)
+    const tempPassword = generateTempPassword()
+    const { error: rpcErr } = await supabase.rpc('create_institution_account', {
+      p_contracted_scan_domain_id: domainId, p_login_identifier: newLoginId.trim(), p_password: tempPassword,
+    })
+    setCreatingLogin(false)
+    if (rpcErr) { setCreateLoginError(rpcErr.message?.includes('duplicate') ? 'That login identifier is already in use.' : rpcErr.message); return }
+    setNewLoginResult({ loginIdentifier: newLoginId.trim(), tempPassword })
+    setNewLoginId('')
+    load()
+  }
 
   async function handleAdd() {
     const domain = form.domain.trim().toLowerCase().replace(/^@/,'')
@@ -1627,7 +1663,7 @@ function ScanDomainsTab() {
   return (
     <div>
       <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
-        Add a domain only once the institution has actually signed a scan-access contract - anyone emailing from it immediately gets medical-scan access, no further onboarding per person. This is the real gate behind /medical-scan's "I'm staff at a contracted institution" path.
+        Add a domain only once the institution has actually signed a scan-access contract. Once added, create the institution's one self-serve login below - hand that to their own HR/ops contact so they can bulk-import and offboard their own staff for /medical-scan at /institution-portal, the same CSV-temp-password mechanism ClinicOps uses for doctors/nurses.
       </div>
       <div style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'14px',marginBottom:'20px'}}>
         <div style={{fontSize:'13px',fontWeight:600,marginBottom:'10px'}}>Add a contracted domain</div>
@@ -1657,6 +1693,29 @@ function ScanDomainsTab() {
               </span>
             </div>
             <button onClick={()=>toggleActive(d)} style={{marginTop:'10px',width:'100%',padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{d.active?'Deactivate':'Reactivate'}</button>
+
+            {(() => {
+              const account = accounts.find(a => a.contracted_scan_domain_id === d.id)
+              if (account) {
+                return <div style={{marginTop:'8px',fontSize:'11px',color:C.textMuted}}>Institution login: <b>{account.login_identifier}</b>{account.must_reset_password?' (still on temp password)':''}</div>
+              }
+              if (creatingLoginFor === d.id) {
+                return (
+                  <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.border}`,paddingTop:'10px'}}>
+                    {newLoginResult ? (
+                      <div style={{fontSize:'12px',color:C.green}}>Created. Login: <b>{newLoginResult.loginIdentifier}</b> · Temp password: <b>{newLoginResult.tempPassword}</b> - write these down, shown once. Hand them to the institution's contact for /institution-portal.</div>
+                    ) : (
+                      <>
+                        <input value={newLoginId} onChange={e=>setNewLoginId(e.target.value)} placeholder="Login identifier (e.g. their ops contact email)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px'}}/>
+                        {createLoginError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{createLoginError}</div>}
+                        <button onClick={()=>handleCreateLogin(d.id)} disabled={creatingLogin} style={{width:'100%',padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{creatingLogin?'Creating…':'Create login'}</button>
+                      </>
+                    )}
+                  </div>
+                )
+              }
+              return <button onClick={()=>{setCreatingLoginFor(d.id);setNewLoginResult(null);setCreateLoginError(null)}} style={{marginTop:'8px',width:'100%',padding:'8px',background:'transparent',border:`0.5px dashed ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer',color:C.textSub}}>Create institution login</button>
+            })()}
           </div>
         )
       })}

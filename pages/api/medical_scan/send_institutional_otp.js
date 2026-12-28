@@ -22,6 +22,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
+import { sendEmail } from '../../../lib/email'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
@@ -43,9 +44,13 @@ export default async function handler(req, res) {
   const { error: insErr } = await supabase.from('medical_scan_email_otps').insert({ email, code, expires_at: expiresAt })
   if (insErr) return res.status(500).json({ status: 'ERROR', message: 'Could not send a code - try again.' })
 
-  // No live email provider connected yet - same honest-degrade pattern as
-  // every other OTP in this app (patient signup, clinic device trust,
-  // Share's clinic verification). devOnlyCode is never sent in a response
-  // once a real provider exists - see lib/email.js for that switch.
-  return res.status(200).json({ status: 'SENT', devOnlyCode: code })
+  // Real gap found live-testing: this used to always return devOnlyCode in
+  // the response, unconditionally - it never actually called sendEmail(),
+  // so even once a real RESEND_API_KEY is configured, this specific route
+  // would keep leaking the code straight to the browser instead of
+  // actually emailing it to the claimed address. Same honest-degrade
+  // pattern as send_clinic_otp.js now: attempt a real send, and only fall
+  // back to devOnlyCode in the response when that genuinely didn't happen.
+  const delivery = await sendEmail({ to: email, subject: 'Your Medsa medical-scan code', html: `<p>Your Medsa medical-scan verification code is <strong>${code}</strong>. It expires in 10 minutes.</p><p>If you didn't request this, you can ignore this email.</p>` })
+  return res.status(200).json({ status: 'SENT', ...(delivery.sent ? {} : { devOnlyCode: code }) })
 }

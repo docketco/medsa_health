@@ -9049,7 +9049,7 @@ export default function ClinicOpsApp() {
         setStaffMember(null)
         setScreen('overview')
       }
-    }, 30000)
+    }, 5000)
     return () => clearInterval(interval)
   }, [staffMember?.id, staffMember?.sessionToken])
 

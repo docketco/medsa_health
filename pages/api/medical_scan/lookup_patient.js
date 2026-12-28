@@ -40,6 +40,35 @@ export default async function handler(req, res) {
     return res.status(401).json({ status: 'ERROR', message: 'Your session has expired - sign in again.' })
   }
 
+  // Real gap found while building institution self-serve offboarding: this
+  // used to only ever check the session token/expiry - never whether the
+  // underlying account is STILL eligible right now. A session mints once
+  // at login and lasts up to 30 days, so an offboarded institution staffer
+  // (or a doctor/nurse whose account got deactivated, or a domain whose
+  // contract lapsed) would keep full scanner access for however long was
+  // left on that old session. Re-checking the real source of truth on
+  // every single lookup - not just at login - is what makes "remove this
+  // person's access" actually mean right now, not eventually.
+  if (session.kind === 'professional' || session.kind === 'institution_staff') {
+    const { data: staff } = await supabase.from('staff_credentials').select('status, role, is_nurse, epc_link, institution_source').eq('medsa_id', session.medsa_id).maybeSingle()
+    const stillEligible = !!staff && staff.status === 'active' && (
+      session.kind === 'professional' ? ((staff.role === 'doctor' || staff.is_nurse) && !!staff.epc_link) : staff.institution_source === 'contracted_institution'
+    )
+    if (!stillEligible) {
+      await supabase.from('medical_scan_sessions').delete().eq('token', token)
+      return res.status(401).json({ status: 'ERROR', message: 'Your access has been revoked - contact whoever manages your account.' })
+    }
+  } else if (session.kind === 'institutional_email') {
+    const domain = (session.verified_label || '').split('@')[1] || ''
+    const { data: contracts } = await supabase.from('contracted_scan_domains').select('domain, contract_expiry_date').eq('active', true)
+    const today = new Date().toISOString().slice(0, 10)
+    const stillContracted = (contracts || []).some(c => (domain === c.domain || domain.endsWith(`.${c.domain}`)) && (!c.contract_expiry_date || c.contract_expiry_date >= today))
+    if (!stillContracted) {
+      await supabase.from('medical_scan_sessions').delete().eq('token', token)
+      return res.status(401).json({ status: 'ERROR', message: 'Your access has been revoked - this domain is no longer contracted.' })
+    }
+  }
+
   const { data: patient } = await supabase.from('patients')
     .select('id, full_name, date_of_birth, medsa_id, blood_type, emergency_contact_name, emergency_contact_rel, emergency_contact_phone')
     .or(`medsa_id.eq.${qrValue},emergency_card_token.eq.${qrValue}`).maybeSingle()
