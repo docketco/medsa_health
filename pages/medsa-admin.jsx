@@ -1627,7 +1627,14 @@ function ScanDomainsTab() {
     })
     setCreatingLogin(false)
     if (rpcErr) { setCreateLoginError(rpcErr.message?.includes('duplicate') ? 'That login identifier is already in use.' : rpcErr.message); return }
-    setNewLoginResult({ loginIdentifier: newLoginId.trim(), tempPassword })
+    // Real bug caught live-testing: load() below refetches accounts, and
+    // the per-row render below checked accounts.find(...) FIRST - so the
+    // one-time temp-password banner got immediately replaced by the
+    // plain "Institution login: X" line before anyone could read it, with
+    // no way to ever retrieve it again (it's hashed, never stored raw).
+    // domainId here is what makes the render keep showing it regardless
+    // of what load() finds, until the admin navigates away.
+    setNewLoginResult({ domainId, loginIdentifier: newLoginId.trim(), tempPassword })
     setNewLoginId('')
     load()
   }
@@ -1695,6 +1702,14 @@ function ScanDomainsTab() {
             <button onClick={()=>toggleActive(d)} style={{marginTop:'10px',width:'100%',padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{d.active?'Deactivate':'Reactivate'}</button>
 
             {(() => {
+              // newLoginResult check comes first and keyed by domainId -
+              // the account-exists branch below would otherwise take over
+              // as soon as load() refetches (which it does right after
+              // creating this), hiding the one-time temp password before
+              // anyone could read it, with no way to ever get it back.
+              if (newLoginResult?.domainId === d.id) {
+                return <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.border}`,paddingTop:'10px',fontSize:'12px',color:C.green}}>Created. Login: <b>{newLoginResult.loginIdentifier}</b> · Temp password: <b>{newLoginResult.tempPassword}</b> - write these down, shown once. Hand them to the institution's contact for /institution-portal.</div>
+              }
               const account = accounts.find(a => a.contracted_scan_domain_id === d.id)
               if (account) {
                 return <div style={{marginTop:'8px',fontSize:'11px',color:C.textMuted}}>Institution login: <b>{account.login_identifier}</b>{account.must_reset_password?' (still on temp password)':''}</div>
@@ -1702,15 +1717,9 @@ function ScanDomainsTab() {
               if (creatingLoginFor === d.id) {
                 return (
                   <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.border}`,paddingTop:'10px'}}>
-                    {newLoginResult ? (
-                      <div style={{fontSize:'12px',color:C.green}}>Created. Login: <b>{newLoginResult.loginIdentifier}</b> · Temp password: <b>{newLoginResult.tempPassword}</b> - write these down, shown once. Hand them to the institution's contact for /institution-portal.</div>
-                    ) : (
-                      <>
-                        <input value={newLoginId} onChange={e=>setNewLoginId(e.target.value)} placeholder="Login identifier (e.g. their ops contact email)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px'}}/>
-                        {createLoginError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{createLoginError}</div>}
-                        <button onClick={()=>handleCreateLogin(d.id)} disabled={creatingLogin} style={{width:'100%',padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{creatingLogin?'Creating…':'Create login'}</button>
-                      </>
-                    )}
+                    <input value={newLoginId} onChange={e=>setNewLoginId(e.target.value)} placeholder="Login identifier (e.g. their ops contact email)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px'}}/>
+                    {createLoginError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{createLoginError}</div>}
+                    <button onClick={()=>handleCreateLogin(d.id)} disabled={creatingLogin} style={{width:'100%',padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{creatingLogin?'Creating…':'Create login'}</button>
                   </div>
                 )
               }
