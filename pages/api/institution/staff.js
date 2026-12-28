@@ -6,14 +6,22 @@
 // has to actually revoke a live medical-scan session immediately, not
 // just stop future logins - see lookup_patient.js's re-validation, added
 // alongside this, for the other half of that.
-// Reuses staff_credentials (institution_source: 'contracted_institution',
-// institution_id: the institution_accounts row's own id - no FK on that
-// column, confirmed before reusing it this way) rather than a brand new
-// table, so the already-built-and-verified set_staff_password/
-// admin_reset_staff_password/verify_staff_password/force_change_password.js
-// pipeline just works unchanged. No e-PC/HKID here on purpose - these
-// are institutional staff the contract vouches for, not individually
-// government-registered doctors/nurses.
+// Reuses staff_credentials (institution_source: 'contracted_institution')
+// rather than a brand new table, so the already-built-and-verified
+// set_staff_password/admin_reset_staff_password/verify_staff_password/
+// force_change_password.js pipeline just works unchanged. No e-PC/HKID
+// here on purpose - these are institutional staff the contract vouches
+// for, not individually government-registered doctors/nurses.
+//
+// Real bug found live-testing: staff_credentials.institution_id DOES
+// carry a real FK to institutions(id) (ClinicOps's own clinic/insurer
+// entity table) - an earlier check that found no such constraint was
+// simply wrong. institution_accounts.id itself was never a valid
+// institutions.id, so every import silently failed the FK. Fixed by
+// lazily creating one institutions row per institution_accounts login
+// (named from its contracted_scan_domains.institution_name) the first
+// time staff.js needs it, and caching that id on institution_accounts.
+// institution_id so it's only ever created once.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
@@ -43,6 +51,16 @@ async function requireAccount(loginIdentifier, sessionToken) {
   return account
 }
 
+async function resolveInstitutionId(account) {
+  if (account.institution_id) return account.institution_id
+  const { data: domain } = await supabase.from('contracted_scan_domains').select('institution_name').eq('id', account.contracted_scan_domain_id).maybeSingle()
+  const { data: created } = await supabase.from('institutions')
+    .insert({ name: domain?.institution_name || account.login_identifier, institution_type: 'contracted_institution' })
+    .select('id').single()
+  await supabase.from('institution_accounts').update({ institution_id: created.id }).eq('id', account.id)
+  return created.id
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
   const { action, loginIdentifier, sessionToken } = req.body || {}
@@ -50,9 +68,10 @@ export default async function handler(req, res) {
   if (!account) return res.status(401).json({ status: 'ERROR', message: 'Your session has expired - please log in again.' })
 
   if (action === 'list') {
+    const institutionId = await resolveInstitutionId(account)
     const { data } = await supabase.from('staff_credentials')
       .select('medsa_id, full_name, role, status, must_change_password, created_at')
-      .eq('institution_source', 'contracted_institution').eq('institution_id', account.id).eq('status', 'active')
+      .eq('institution_source', 'contracted_institution').eq('institution_id', institutionId).eq('status', 'active')
       .order('full_name')
     return res.status(200).json({ status: 'OK', staff: data || [] })
   }
@@ -60,6 +79,7 @@ export default async function handler(req, res) {
   if (action === 'import') {
     const { rows } = req.body
     if (!Array.isArray(rows) || rows.length === 0) return res.status(400).json({ status: 'ERROR', message: 'No rows to import.' })
+    const institutionId = await resolveInstitutionId(account)
     let imported = 0
     const skippedRows = []
     const newLogins = []
@@ -68,7 +88,7 @@ export default async function handler(req, res) {
       const role = row.role?.trim() || 'staff'
       const medsaId = `INST-${Date.now().toString(36).toUpperCase()}-${imported}`
       const { error: insErr } = await supabase.from('staff_credentials').insert({
-        institution_source: 'contracted_institution', institution_id: account.id, medsa_id: medsaId,
+        institution_source: 'contracted_institution', institution_id: institutionId, medsa_id: medsaId,
         full_name: row.full_name.trim(), role, department: null,
         email: row.email?.trim() || null,
         has_epc: false, is_nurse: false, epc_link: null, hkid: null,
@@ -100,7 +120,8 @@ export default async function handler(req, res) {
   if (action === 'remove') {
     const { medsaId } = req.body
     if (!medsaId) return res.status(400).json({ status: 'ERROR', message: 'medsaId is required.' })
-    const { data: staff } = await supabase.from('staff_credentials').select('id').eq('medsa_id', medsaId).eq('institution_source', 'contracted_institution').eq('institution_id', account.id).maybeSingle()
+    const institutionId = await resolveInstitutionId(account)
+    const { data: staff } = await supabase.from('staff_credentials').select('id').eq('medsa_id', medsaId).eq('institution_source', 'contracted_institution').eq('institution_id', institutionId).maybeSingle()
     if (!staff) return res.status(404).json({ status: 'ERROR', message: 'Not found on your roster.' })
     await supabase.from('staff_credentials').update({ status: 'removed' }).eq('id', staff.id)
     await supabase.from('medical_scan_sessions').delete().eq('medsa_id', medsaId).eq('kind', 'institution_staff')
