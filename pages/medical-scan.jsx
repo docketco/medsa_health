@@ -19,26 +19,30 @@ const STORAGE_KEY = 'medsa_medical_scan_professional_session'
 //   or any institution that's signed a direct Medsa scan-access contract -
 //   for hospitals and others who can't/won't run ClinicOps): no public
 //   licensed register exists for most of these the way doctors/nurses have
-//   one, so this is a lighter, one-time check instead - an OTP to a real
-//   institutional email, good for this session only, not a standing
-//   account. The institution's signed contract is what's actually vouching
-//   for "anyone emailing from this domain is really their staff" - see
-//   contracted_scan_domains and send_institutional_otp.js for the real
-//   gate. Onboarding a whole institution's staff is one admin action
-//   (adding their domain) with nothing further to maintain per person.
+//   one. Real gap found live-testing and fixed per your call: this used to
+//   be an anonymous email+OTP check (any email at a contracted domain, no
+//   name on file) - now it's a real named profile, same staff_credentials
+//   table as doctors/nurses (institution_source: 'contracted_institution',
+//   no e-PC/HKID required), onboarded by the institution's own self-serve
+//   login (see pages/institution-portal.jsx and
+//   pages/api/institution/staff.js) via bulk CSV import, temp password,
+//   forced change on first login - exactly the same mechanism ClinicOps
+//   uses to onboard its own staff. The institution's signed contract is
+//   what's vouching for the people on that CSV, same trust basis as
+//   before, but now there's a real name on every access-log row, and
+//   offboarding (removing someone from the CSV) actually revokes their
+//   access immediately - see lookup_patient.js's re-validation.
 // Once verified either way, this shows the SAME deeper, unredacted data a
 // verified professional needs (DOB, medsa_id included - unlike the public
 // card, which strips both). /emergency itself is not yet retired - this is
 // the replacement to build out first, per your call, before that happens.
 //
-// The professional login stays signed in across visits/reloads (a real
-// session token in localStorage, 30 days), per your call - re-entering a
-// PIN every single scan isn't realistic for someone using this throughout
-// a shift. Single device at a time, same real mechanism ClinicOps's own
-// StaffLogin already uses: a new login elsewhere overwrites this medsa_id's
-// session row, and a 30s poll here notices the mismatch and signs the old
-// device out. The responder path does NOT persist - it's a one-time,
-// per-incident email verification with no standing identity to remember.
+// Both tracks stay signed in across visits/reloads (a real session token
+// in localStorage, 30 days), per your call - re-entering a PIN every
+// single scan isn't realistic for someone using this throughout a shift.
+// Single device at a time, same real mechanism ClinicOps's own StaffLogin
+// already uses: a new login elsewhere overwrites this medsa_id's session
+// row, and a poll here notices the mismatch and signs the old device out.
 
 const EPC_ROLES = ['doctor']
 
@@ -46,7 +50,7 @@ export default function MedicalScanPage() {
   const [method, setMethod] = useState(null) // null | 'professional' | 'responder'
   const [token, setToken] = useState(null)
   const [verifiedLabel, setVerifiedLabel] = useState(null)
-  const [sessionKind, setSessionKind] = useState(null) // 'professional' | 'institutional_email'
+  const [sessionKind, setSessionKind] = useState(null) // 'professional' | 'institution_staff'
   const [medsaId, setMedsaId] = useState(null)
   const [restoring, setRestoring] = useState(true)
   const [kickedOutMessage, setKickedOutMessage] = useState(null)
@@ -58,8 +62,8 @@ export default function MedicalScanPage() {
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
-      if (saved?.token && saved?.medsaId) {
-        setToken(saved.token); setVerifiedLabel(saved.verifiedLabel); setSessionKind('professional'); setMedsaId(saved.medsaId)
+      if (saved?.token && saved?.medsaId && saved?.sessionKind) {
+        setToken(saved.token); setVerifiedLabel(saved.verifiedLabel); setSessionKind(saved.sessionKind); setMedsaId(saved.medsaId)
       }
     } catch {}
     setRestoring(false)
@@ -71,8 +75,17 @@ export default function MedicalScanPage() {
     if (message) setKickedOutMessage(message)
   }
 
+  // Shared by both the doctor/nurse and institution-staff "Back" buttons -
+  // selectedStaff/pin/mustChangePassword are shared state between the two
+  // tracks, so going back has to clear them, or re-entering the other
+  // track would skip straight to the wrong person's PIN screen.
+  function handleBackToMethodPicker() {
+    setMethod(null); setLoginTrack(null); setSelectedStaff(null); setPin(''); setPinError(null)
+    setMustChangePassword(false); setForcedNewPassword(''); setForcePasswordError(null)
+  }
+
   function handleSignOut() {
-    if (medsaId) supabase.from('medical_scan_sessions').delete().eq('medsa_id', medsaId).eq('kind', 'professional').then(() => {})
+    if (medsaId && sessionKind) supabase.from('medical_scan_sessions').delete().eq('medsa_id', medsaId).eq('kind', sessionKind).then(() => {})
     signOutLocally(null)
   }
 
@@ -80,11 +93,14 @@ export default function MedicalScanPage() {
   // own StaffLogin already uses: a new login elsewhere overwrites this
   // medsa_id's row, and this poll notices the token no longer matches and
   // signs this device out. Fails open (a poll error just skips a check,
-  // never locks someone out over a flaky request).
+  // never locks someone out over a flaky request). Covers both the
+  // doctor/nurse track and institution-staff track - both persist and
+  // both get single-device enforcement the same way; only the one-time
+  // responder OTP path (no medsaId at all) never reaches this.
   useEffect(() => {
-    if (sessionKind !== 'professional' || !medsaId || !token) return
+    if ((sessionKind !== 'professional' && sessionKind !== 'institution_staff') || !medsaId || !token) return
     const interval = setInterval(async () => {
-      const { data, error } = await supabase.from('medical_scan_sessions').select('token').eq('medsa_id', medsaId).eq('kind', 'professional').maybeSingle()
+      const { data, error } = await supabase.from('medical_scan_sessions').select('token').eq('medsa_id', medsaId).eq('kind', sessionKind).maybeSingle()
       if (!error && (!data || data.token !== token)) {
         signOutLocally('You were signed out because this account was signed in on another device.')
       }
@@ -92,18 +108,37 @@ export default function MedicalScanPage() {
     return () => clearInterval(interval)
   }, [sessionKind, medsaId, token])
 
-  // ── Professional (doctor/nurse) login ───────────────────────────────────
+  // ── Professional (doctor/nurse) login, and institution-staff login ─────
+  // Both tracks share one name-picker + PIN UI shape and the same forced-
+  // change-on-first-login step - only the eligibility rule and which
+  // session-start route gets called differ, tracked by loginTrack.
+  const [loginTrack, setLoginTrack] = useState(null) // 'professional' | 'institution_staff'
   const [staffList, setStaffList] = useState(null)
+  const [institutionStaffList, setInstitutionStaffList] = useState(null)
   const [selectedStaff, setSelectedStaff] = useState(null)
   const [pin, setPin] = useState('')
   const [pinError, setPinError] = useState(null)
   const [checkingPin, setCheckingPin] = useState(false)
 
   async function loadStaffList() {
+    setLoginTrack('professional')
     const { data } = await supabase.from('staff_credentials')
       .select('medsa_id, full_name, role, is_nurse, epc_link, status')
       .eq('status', 'active').not('epc_link', 'is', null)
     setStaffList((data || []).filter(s => EPC_ROLES.includes(s.role) || s.is_nurse))
+  }
+
+  // Per your call - institutional staff (EMT/ambulance, hospital staff
+  // without an e-PC) are now named profiles onboarded by their own
+  // institution's self-serve CSV import (see pages/institution-portal.jsx),
+  // not an anonymous per-incident email OTP. No epc_link requirement here
+  // on purpose - the institution's signed contract vouches for them.
+  async function loadInstitutionStaffList() {
+    setLoginTrack('institution_staff')
+    const { data } = await supabase.from('staff_credentials')
+      .select('medsa_id, full_name, role, status')
+      .eq('institution_source', 'contracted_institution').eq('status', 'active')
+    setInstitutionStaffList(data || [])
   }
 
   async function handlePinConfirm() {
@@ -117,18 +152,20 @@ export default function MedicalScanPage() {
     // indefinitely just because this is a different app's login screen.
     const { data: credRow } = await supabase.from('staff_credentials').select('must_change_password').eq('medsa_id', selectedStaff.medsa_id).maybeSingle()
     if (credRow?.must_change_password) { setCheckingPin(false); setMustChangePassword(true); return }
-    await finishProfessionalLogin()
+    await finishLogin()
   }
 
-  async function finishProfessionalLogin() {
-    const res = await fetch('/api/medical_scan/start_professional_session', {
+  async function finishLogin() {
+    const isInstitution = loginTrack === 'institution_staff'
+    const res = await fetch(isInstitution ? '/api/medical_scan/start_institution_staff_session' : '/api/medical_scan/start_professional_session', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ medsaId: selectedStaff.medsa_id }),
     })
     const data = await res.json()
     setCheckingPin(false)
     if (data.status !== 'OK') { setPinError(data.message || 'Could not verify eligibility.'); return }
-    setToken(data.token); setVerifiedLabel(data.verifiedLabel); setSessionKind('professional'); setMedsaId(data.medsaId)
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ token: data.token, verifiedLabel: data.verifiedLabel, medsaId: data.medsaId })) } catch {}
+    const kind = isInstitution ? 'institution_staff' : 'professional'
+    setToken(data.token); setVerifiedLabel(data.verifiedLabel); setSessionKind(kind); setMedsaId(data.medsaId)
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ token: data.token, verifiedLabel: data.verifiedLabel, medsaId: data.medsaId, sessionKind: kind })) } catch {}
   }
 
   const [mustChangePassword, setMustChangePassword] = useState(false)
@@ -150,40 +187,7 @@ export default function MedicalScanPage() {
     const data = await res.json()
     if (data.status !== 'OK') { setForcingPasswordChange(false); setForcePasswordError(data.message || 'Could not set your new password - try a stronger one.'); return }
     setForcingPasswordChange(false); setForcedNewPassword(''); setMustChangePassword(false); setCheckingPin(true)
-    await finishProfessionalLogin()
-  }
-
-  // ── Emergency responder (institutional email OTP) ──────────────────────
-  const [email, setEmail] = useState('')
-  const [emailSent, setEmailSent] = useState(false)
-  const [sendingEmail, setSendingEmail] = useState(false)
-  const [emailDevCode, setEmailDevCode] = useState(null)
-  const [otpCode, setOtpCode] = useState('')
-  const [verifyingOtp, setVerifyingOtp] = useState(false)
-  const [otpError, setOtpError] = useState(null)
-
-  async function handleSendEmailOtp() {
-    if (!email.trim()) return
-    setSendingEmail(true); setOtpError(null)
-    const res = await fetch('/api/medical_scan/send_institutional_otp', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email.trim() }),
-    })
-    const data = await res.json()
-    setSendingEmail(false)
-    if (data.status !== 'SENT') { setOtpError(data.message || 'Could not send a code.'); return }
-    setEmailDevCode(data.devOnlyCode); setEmailSent(true)
-  }
-
-  async function handleVerifyEmailOtp() {
-    if (!otpCode.trim()) return
-    setVerifyingOtp(true); setOtpError(null)
-    const res = await fetch('/api/medical_scan/verify_institutional_otp', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email.trim(), code: otpCode.trim() }),
-    })
-    const data = await res.json()
-    setVerifyingOtp(false)
-    if (data.status !== 'OK') { setOtpError(data.message || "That code doesn't match."); return }
-    setToken(data.token); setVerifiedLabel(data.verifiedLabel); setSessionKind('institutional_email')
+    await finishLogin()
   }
 
   // ── Scan + lookup ────────────────────────────────────────────────────────
@@ -221,16 +225,16 @@ export default function MedicalScanPage() {
               <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '4px' }}>I'm a doctor or nurse</div>
               <div style={{ fontSize: '12px', color: C.textSub }}>Sign in with your existing Medsa staff credentials (real e-PC on file)</div>
             </div>
-            <div onClick={() => setMethod('responder')} style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px', cursor: 'pointer' }}>
+            <div onClick={() => { setMethod('responder'); loadInstitutionStaffList() }} style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px', cursor: 'pointer' }}>
               <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '4px' }}>I'm staff at a contracted institution</div>
-              <div style={{ fontSize: '12px', color: C.textSub }}>Ambulance/hospital emergency staff, or staff at any institution that's signed a Medsa scan-access contract - verify with your institutional email</div>
+              <div style={{ fontSize: '12px', color: C.textSub }}>Ambulance/hospital emergency staff, or staff at any institution that's signed a Medsa scan-access contract - sign in with the login your institution's own admin set up for you</div>
             </div>
           </div>
         )}
 
         {!token && method === 'professional' && (
           <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
-            <div onClick={() => setMethod(null)} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← Back</div>
+            <div onClick={handleBackToMethodPicker} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← Back</div>
             {!selectedStaff ? (
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Find your name</div>
@@ -263,22 +267,32 @@ export default function MedicalScanPage() {
 
         {!token && method === 'responder' && (
           <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
-            <div onClick={() => setMethod(null)} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← Back</div>
-            {!emailSent ? (
+            <div onClick={handleBackToMethodPicker} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← Back</div>
+            {!selectedStaff ? (
               <>
-                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Your institutional email</div>
-                <div style={{ fontSize: '11px', color: C.textMuted, marginBottom: '8px' }}>Only email domains Medsa has a signed scan-access contract with can get a code - if yours doesn't work, ask your institution to contact Medsa.</div>
-                <input value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !sendingEmail && email.trim()) handleSendEmailOtp() }} placeholder="you@fd.gov.hk" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
-                {otpError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{otpError}</div>}
-                <button onClick={handleSendEmailOtp} disabled={sendingEmail || !email.trim()} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{sendingEmail ? 'Sending…' : 'Send code'}</button>
+                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Find your name</div>
+                {institutionStaffList === null && <div style={{ fontSize: '12px', color: C.textMuted }}>Loading…</div>}
+                {institutionStaffList && institutionStaffList.length === 0 && <div style={{ fontSize: '12px', color: C.textMuted }}>No institutional staff found yet - ask whoever manages your institution's Medsa login to import you first.</div>}
+                {institutionStaffList && institutionStaffList.map(s => (
+                  <div key={s.medsa_id} onClick={() => setSelectedStaff(s)} style={{ padding: '10px 0', borderBottom: `0.5px solid ${C.border}`, cursor: 'pointer', fontSize: '13px' }}>
+                    {s.full_name} <span style={{ color: C.textMuted, fontSize: '11px' }}>({s.role})</span>
+                  </div>
+                ))}
+              </>
+            ) : mustChangePassword ? (
+              <>
+                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Choose your own password</div>
+                <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>This account is still using its one-time temporary password - set a real one to continue.</div>
+                <input type="password" value={forcedNewPassword} onChange={e => { setForcedNewPassword(e.target.value); setForcePasswordError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !forcingPasswordChange && forcedNewPassword) handleForcePasswordChange() }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                {forcePasswordError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{forcePasswordError}</div>}
+                <button onClick={handleForcePasswordChange} disabled={forcingPasswordChange || !forcedNewPassword} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{forcingPasswordChange ? 'Saving…' : 'Set password & continue'}</button>
               </>
             ) : (
               <>
-                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Enter the code sent to {email}</div>
-                {emailDevCode && <div style={{ fontSize: '12px', color: C.textMuted, marginBottom: '8px' }}>No live email provider connected yet - your code is: <b>{emailDevCode}</b></div>}
-                <input value={otpCode} onChange={e => { setOtpCode(e.target.value); setOtpError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !verifyingOtp && otpCode.trim()) handleVerifyEmailOtp() }} placeholder="6-digit code" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
-                {otpError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{otpError}</div>}
-                <button onClick={handleVerifyEmailOtp} disabled={verifyingOtp || !otpCode.trim()} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{verifyingOtp ? 'Verifying…' : 'Verify'}</button>
+                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>{selectedStaff.full_name} - enter your PIN</div>
+                <input type="password" value={pin} onChange={e => { setPin(e.target.value); setPinError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !checkingPin && pin) handlePinConfirm() }} placeholder="PIN" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                {pinError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{pinError}</div>}
+                <button onClick={handlePinConfirm} disabled={checkingPin || !pin} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{checkingPin ? 'Checking…' : 'Sign in'}</button>
               </>
             )}
           </div>
