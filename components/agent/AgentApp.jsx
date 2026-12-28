@@ -1173,6 +1173,25 @@ function NewPolicyScreen({ agent, prefillInquiry, onBack, onSaved }) {
     return true
   }
 
+  // Real gap found live-testing: Next just goes grey with zero
+  // explanation on steps 1 and 2 (step 3 is the only one with a visible
+  // "Required" indicator, via the health-declaration card above) - an
+  // agent stuck on step 1's five separate requirements (match/name a
+  // patient, plus four FNA fields) had no way to tell which one was
+  // still missing. Same canAdvanceStep checks, just surfaced as text.
+  function stepBlockedReasons(s) {
+    const reasons = []
+    if (s===1) {
+      if (manualEntryMode ? !(manualFirstName.trim()&&manualLastName.trim()) : !foundPatient) reasons.push(manualEntryMode?'Enter the client\'s first and last name':'Search for and match a patient, or add them manually')
+      if (!fnaIncomeBracket) reasons.push('Select a monthly household income bracket')
+      if (fnaDependentsSupported==='') reasons.push('Enter the number of dependents (0 if none)')
+      if (!fnaExistingCoverage.trim()) reasons.push('Describe existing insurance coverage (or enter "none")')
+      if (!fnaFinancialGoals.trim()) reasons.push('Describe the client\'s stated financial goals')
+    }
+    if (s===2 && lineItems.length===0) reasons.push('Add at least one plan to the basket')
+    return reasons
+  }
+
   if (nudge) return (
     <PageWrap maxWidth={560}>
       <h2 style={{fontSize:'20px',fontWeight:700,marginBottom:'8px',textAlign:'center'}}>Policy saved</h2>
@@ -1560,7 +1579,11 @@ function NewPolicyScreen({ agent, prefillInquiry, onBack, onSaved }) {
       {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{error}</div>}
       </>)}
 
-      <div style={{display:'flex',gap:'8px',marginTop:'24px'}}>
+      {step<4&&!canAdvanceStep(step)&&stepBlockedReasons(step).length>0&&<div style={{background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'8px',padding:'10px 12px',marginTop:'16px',fontSize:'11px',color:C.amber}}>
+        <div style={{fontWeight:700,marginBottom:'4px'}}>Before you can continue:</div>
+        <ul style={{margin:0,paddingLeft:'16px'}}>{stepBlockedReasons(step).map((r,i)=><li key={i}>{r}</li>)}</ul>
+      </div>}
+      <div style={{display:'flex',gap:'8px',marginTop:'12px'}}>
         {step>1&&<Btn style={{flex:1}} onClick={()=>setStep(s=>s-1)}>← Back</Btn>}
         {step<4&&<Btn variant="primary" style={{flex:1}} onClick={()=>setStep(s=>s+1)} disabled={!canAdvanceStep(step)}>Next: {NEW_POLICY_STEPS[step].label} →</Btn>}
         {step===4&&<Btn variant="primary" style={{flex:1}} onClick={handleSave} disabled={saving||lineItems.length===0||referralFeeExceedsCap||!healthDeclarationAck}>{saving?'Saving...':`Submit to underwriter (${lineItems.length} plan${lineItems.length>1?'s':''})`}</Btn>}
