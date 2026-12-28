@@ -1233,7 +1233,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
 
       {/* ── Emergency card reminder banner (shown until consented) ── */}
       {!emergencyConsented&&(
-        <div onClick={onOpenEmergencySetup} style={{margin:'14px 16px 0',background:`linear-gradient(135deg,${C.red} 0%,#9C3F4D 100%)`,borderRadius:'14px',padding:'14px 16px',cursor:'pointer',display:'flex',alignItems:'center',gap:'12px'}}>
+        <div onClick={onOpenEmergencySetup} style={{margin:'14px 16px 0',background:'linear-gradient(135deg,#D9534F 0%,#B5677A 100%)',borderRadius:'14px',padding:'14px 16px',cursor:'pointer',display:'flex',alignItems:'center',gap:'12px'}}>
           <div style={{width:36,height:36,background:'rgba(255,255,255,0.2)',borderRadius:'10px',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'18px',flexShrink:0}}>🛡️</div>
           <div style={{flex:1}}>
             <div style={{fontSize:'13px',fontWeight:700,color:'#fff'}}>{isEn?'Set up your emergency card':'設置緊急健康卡'}</div>
@@ -1737,17 +1737,29 @@ async function exportChildHealthKeepsakePdf(patient) {
     dateInstitution: `${growthLogs.length} measurement${growthLogs.length===1?'':'s'}`,
     details: [...growthLogs].reverse().map(g=>[g.recorded_at, [g.weight_kg!=null?`${g.weight_kg}kg`:null, g.height_cm!=null?`${g.height_cm}cm`:null, g.head_circumference_cm!=null?`head ${g.head_circumference_cm}cm`:null].filter(Boolean).join(' · ')]),
   })
-  const firstTooth = teethLogRows?.find(l=>l.erupted_at)
-  const fallenOut = TEETH.map(t=>({t,logged:teethLogRows?.find(l=>l.tooth_key===t.key)})).filter(r=>r.logged?.lost_at)
-  if (firstTooth || fallenOut.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+  {/* Used to only ever mention the single first-erupted tooth plus a
+      list of ones that had since fallen out - any other tooth that was
+      logged as erupted (just not yet lost) was silently dropped. Every
+      tooth with any date on it - erupted, loose, or lost - now gets its
+      own line. */}
+  const teethWithData = TEETH.map(t=>({t,logged:teethLogRows?.find(l=>l.tooth_key===t.key)})).filter(r=>r.logged?.erupted_at||r.logged?.loose_at||r.logged?.lost_at)
+  const teethEvents = teethWithData.flatMap(({t,logged})=>[
+    logged.erupted_at ? [logged.erupted_at, `${t.en} erupted`] : null,
+    logged.loose_at ? [logged.loose_at, `${t.en} went loose`] : null,
+    logged.lost_at ? [logged.lost_at, `${t.en} fell out`] : null,
+  ].filter(Boolean)).sort((a,b)=>a[0]<b[0]?-1:1)
+  if (teethEvents.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
     title: 'Teeth', subtitle, accentColor: GREEN,
-    dateInstitution: firstTooth ? `First tooth: ${TEETH.find(t=>t.key===firstTooth.tooth_key)?.en||firstTooth.tooth_key}, ${firstTooth.erupted_at}` : '',
-    details: fallenOut.map(({t,logged})=>[logged.lost_at, `${t.en} fell out`]),
+    dateInstitution: `${teethWithData.length} ${teethWithData.length===1?'tooth':'teeth'} logged`,
+    details: teethEvents,
   })
   if (immunizationRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
     title: 'Immunisations (HKCIP)', subtitle, accentColor: GREEN,
     dateInstitution: `${immunizationRows.length} dose${immunizationRows.length===1?'':'s'} recorded`,
-    details: HKCIP_SCHEDULE.flatMap(band=>band.doses).filter(d=>immunizationRows.some(c=>c.dose_key===d.key)).map(d=>['✓', `${d.vaccine.en}${d.dose.en?` - ${d.dose.en}`:''}`]),
+    details: HKCIP_SCHEDULE.flatMap(band=>band.doses).filter(d=>immunizationRows.some(c=>c.dose_key===d.key)).map(d=>{
+      const row = immunizationRows.find(c=>c.dose_key===d.key)
+      return [row?.achieved_at||'', `${d.vaccine.en}${d.dose.en?` - ${d.dose.en}`:''}`]
+    }),
   })
   if (vaccinationRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
     title: 'Vaccinations (clinic-recorded)', subtitle, accentColor: GREEN,
@@ -1775,7 +1787,7 @@ async function exportChildHealthKeepsakePdf(patient) {
     details: milestoneRows.map(m=>[m.achieved_at, MILESTONES.find(ms=>ms.key===m.milestone_key)?.en || m.milestone_key]),
   })
   doc.save(`${patient.full_name||'keepsake'}-childhood-health-record.pdf`)
-  return !!(growthLogs?.length || firstTooth || fallenOut.length || immunizationRows?.length || vaccinationRows?.length || conditionRows?.length || allergyRows?.length || medicationRows?.length || milestoneRows?.length)
+  return !!(growthLogs?.length || teethEvents.length || immunizationRows?.length || vaccinationRows?.length || conditionRows?.length || allergyRows?.length || medicationRows?.length || milestoneRows?.length)
 }
 
 // Lives on Home (your call - not buried in the Growth tab) for any Kids
@@ -10816,6 +10828,26 @@ function EditProfileScreen({ isEn, patient={}, onSaved, onSignOut, onViewBumpHea
   // history), not the account-level actions (notification prefs, death
   // preference, close-account request) which stay reachable regardless.
   const isReadOnly = !!patient?.pending_deletion_at
+
+  const [uploadingPhoto,setUploadingPhoto]=useState(false)
+  async function handlePhotoUpload(file) {
+    if (!file || !patient?.id || isReadOnly) return
+    setUploadingPhoto(true)
+    const path = `${patient.id}/${Date.now()}-${file.name}`
+    const { error } = await supabase.storage.from('patient-profile-photos').upload(path, file)
+    if (!error) {
+      const { data } = supabase.storage.from('patient-profile-photos').getPublicUrl(path)
+      await supabase.from('patients').update({ photo_url: data.publicUrl }).eq('id', patient.id)
+      onSaved?.()
+    }
+    setUploadingPhoto(false)
+  }
+  async function handleRemovePhoto() {
+    if (isReadOnly) return
+    await supabase.from('patients').update({ photo_url: null }).eq('id', patient.id)
+    onSaved?.()
+  }
+
   // Real gap found live-testing: AdultTransferBanner's "Export keepsake
   // record" is the ONLY way to ever see a childhood growth/teeth/
   // immunisation history again, and it disappears the moment a transfer
@@ -11067,6 +11099,19 @@ function EditProfileScreen({ isEn, patient={}, onSaved, onSignOut, onViewBumpHea
 
   return (
     <div style={{background:C.beige,flex:1,padding:'0 16px 24px'}}>
+      <SecLabel>{isEn?'Profile photo':'個人照片'}</SecLabel>
+      <Card style={{padding:'16px',marginBottom:'20px',display:'flex',alignItems:'center',gap:'14px'}}>
+        {patient.photo_url
+          ? <img src={patient.photo_url} alt="" style={{width:56,height:56,borderRadius:'50%',objectFit:'cover',flexShrink:0}}/>
+          : <div style={{width:56,height:56,borderRadius:'50%',background:__theme.accentLight,color:__theme.accent,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'20px',flexShrink:0}}>{(patient.preferred_name||patient.full_name||'?')[0]}</div>}
+        <div style={{flex:1,display:'flex',gap:'8px',flexWrap:'wrap'}}>
+          <label style={{fontSize:'12px',fontWeight:600,color:__theme.accent,border:`0.5px solid ${__theme.accent}`,borderRadius:'8px',padding:'8px 12px',cursor:isReadOnly?'default':'pointer',opacity:isReadOnly||uploadingPhoto?0.5:1}}>
+            {uploadingPhoto?(isEn?'Uploading…':'上傳中…'):patient.photo_url?(isEn?'Change photo':'更改照片'):(isEn?'Add photo':'新增照片')}
+            <input type="file" accept="image/*" disabled={isReadOnly||uploadingPhoto} onChange={e=>e.target.files?.[0]&&handlePhotoUpload(e.target.files[0])} style={{display:'none'}}/>
+          </label>
+          {patient.photo_url&&<Btn disabled={isReadOnly} onClick={handleRemovePhoto} style={{fontSize:'12px',padding:'8px 12px'}}>{isEn?'Remove':'移除'}</Btn>}
+        </div>
+      </Card>
       {hasChildKeepsake&&<>
         <SecLabel>{isEn?'Childhood health record':'兒童健康記錄'}</SecLabel>
         <Card style={{padding:'16px',marginBottom:'20px'}}>
@@ -11778,7 +11823,9 @@ function ProfileSwitcherModal({ open, onClose, activePatient, onSwitch, onAddChi
           const relLabel = DEPENDENT_RELATIONSHIPS.find(r=>r.value===p.dependent_relationship)?.label || 'Dependent'
           return (
             <div key={p.id} onClick={()=>{ if (locked) { handleSubscribeGuardian(); return } onSwitch(p);onClose()}} style={{display:'flex',alignItems:'center',gap:'12px',padding:'10px 6px',cursor:'pointer',background:p.id===activePatient.id?__theme.accentXLight:'transparent',borderRadius:'10px',opacity:locked?0.55:1}}>
-              <div style={{width:40,height:40,borderRadius:'50%',background:isKidRow?'#FFF3CD':isDependentRow?'#DCEBFA':C.greenLight,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'15px',color:isKidRow?'#E8A400':isDependentRow?'#2E7BC4':C.green,flexShrink:0}}>{(p.preferred_name||p.full_name||'?')[0]}</div>
+              {p.photo_url
+                ? <img src={p.photo_url} alt="" style={{width:40,height:40,borderRadius:'50%',objectFit:'cover',flexShrink:0}}/>
+                : <div style={{width:40,height:40,borderRadius:'50%',background:isKidRow?'#FFF3CD':isDependentRow?'#DCEBFA':C.greenLight,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'15px',color:isKidRow?'#E8A400':isDependentRow?'#2E7BC4':C.green,flexShrink:0}}>{(p.preferred_name||p.full_name||'?')[0]}</div>}
               <div style={{flex:1,minWidth:0}}>
                 <div style={{fontSize:'14px',fontWeight:600,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{p.preferred_name||p.full_name}</div>
                 <div style={{fontSize:'11px',color:C.textMuted}}>{locked?'Locked - needs Medsa Guardian':isDependentRow?relLabel:'You'}</div>
@@ -13212,7 +13259,9 @@ export default function PatientApp({ liveData={} }) {
             avatar to switch into a linked dependent profile or add one.
             Only shown for a real signed-in account (switching makes no
             sense in demo mode, which has no real patient row to link). */}
-        {signedInPatient&&<div onClick={()=>setSwitcherOpen(true)} style={{width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.9)',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'13px',color:themeAccent,cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>{(patient.preferred_name||patient.full_name||'?')[0]}</div>}
+        {signedInPatient&&(patient.photo_url
+          ? <img src={patient.photo_url} alt="" onClick={()=>setSwitcherOpen(true)} style={{width:30,height:30,borderRadius:'50%',objectFit:'cover',cursor:'pointer',flexShrink:0,marginLeft:'8px'}}/>
+          : <div onClick={()=>setSwitcherOpen(true)} style={{width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.9)',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'13px',color:themeAccent,cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>{(patient.preferred_name||patient.full_name||'?')[0]}</div>)}
       </div>
       <div data-app-scroll-root style={{flex:1,overflowY:'auto'}}>
         {/* Kept mounted (just hidden) instead of unmounting on every other
