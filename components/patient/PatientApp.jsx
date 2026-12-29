@@ -1122,6 +1122,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
 
       <div style={{padding:'0 16px'}}>
         <AdultTransferBanner isEn={isEn} patient={patient} onPatientUpdated={onPatientUpdated} onSwitchToPatient={onSwitchToPatient}/>
+        <HkidReminderBanner isEn={isEn} patient={patient} onNav={onNav}/>
       </div>
 
       {/* ── Weekly pregnancy size-comparison card - real request: this
@@ -1788,6 +1789,34 @@ async function exportChildHealthKeepsakePdf(patient) {
   })
   doc.save(`${patient.full_name||'keepsake'}-childhood-health-record.pdf`)
   return !!(growthLogs?.length || teethEvents.length || immunizationRows?.length || vaccinationRows?.length || conditionRows?.length || allergyRows?.length || medicationRows?.length || milestoneRows?.length)
+}
+
+// HK residents first become eligible for their own HKID around age 11
+// (the hkidInput field in KidsGrowthScreen already explains why) - a
+// nudge once a Kids dependent crosses that age, since nothing else in
+// the app ever prompts for it and a guardian has no reason to think to
+// go looking. "Dismiss" only lasts this page load (plain useState, no
+// DB write) - deliberately, since the one thing that should actually
+// make this stop for good is adding the HKID, not clicking it away
+// once.
+function HkidReminderBanner({ isEn, patient, onNav }) {
+  const ageYears = patient.date_of_birth ? (Date.now()-new Date(patient.date_of_birth).getTime())/(1000*60*60*24*365.25) : null
+  const isChildDependent = patient.account_type==='kids' && (patient.dependent_relationship==null||patient.dependent_relationship==='child')
+  const [dismissed,setDismissed]=useState(false)
+  const show = isChildDependent && !patient.hkid && ageYears!=null && ageYears>=11 && !dismissed
+  if (!show) return null
+  return (
+    <div style={{margin:'0 0 16px',padding:'14px',background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',display:'flex',justifyContent:'space-between',alignItems:'center',gap:'10px'}}>
+      <div style={{flex:1}}>
+        <div style={{fontSize:'12.5px',fontWeight:700,marginBottom:'4px'}}>{isEn?`${patient.full_name||'This profile'} can get an HKID now`:`${patient.full_name||'此檔案'}現可申請香港身份證`}</div>
+        <div style={{fontSize:'11px',color:C.textSub,lineHeight:1.5}}>{isEn?"Worth adding once it's issued - speeds up doctor check-ins now, and the account transfer at 18 later.":'申請後建議盡快加入 - 有助現時求診登記，亦方便日後18歲轉移帳戶。'}</div>
+      </div>
+      <div style={{display:'flex',flexDirection:'column',gap:'6px',flexShrink:0}}>
+        <Btn style={{fontSize:'11px',padding:'6px 10px'}} onClick={()=>onNav('kidsgrowth')}>{isEn?'Add HKID':'新增身份證號碼'}</Btn>
+        <span onClick={()=>setDismissed(true)} style={{fontSize:'10.5px',color:C.textMuted,cursor:'pointer',textAlign:'center'}}>{isEn?'Dismiss':'關閉'}</span>
+      </div>
+    </div>
+  )
 }
 
 // Lives on Home (your call - not buried in the Growth tab) for any Kids
@@ -10979,6 +11008,41 @@ function EditProfileScreen({ isEn, patient={}, onSaved, onSignOut, onViewBumpHea
   }
   useEffect(() => { loadMyAllergies() }, [patient.id])
 
+  // Display-tiering, per your call: resolved and mild/non-critical
+  // conditions (the "had flu once" kind) shouldn't dominate this list
+  // next to something active and serious - tucked behind an explicit
+  // expand instead, with a note that they're not gone, just out of the
+  // way (same principle the retention-period idea was going for, without
+  // the irreversible part). Anything active AND moderate/severe/critical
+  // stays visible by default. Deletion is real (actually removes the
+  // row) - conditions have no reported_by/source column the way
+  // allergies do, so unlike allergies this offers Remove on every entry,
+  // not just self-reported ones.
+  const [myConditions,setMyConditions]=useState([])
+  const [loadingConditions,setLoadingConditions]=useState(true)
+  const [conditionSearch,setConditionSearch]=useState('')
+  const [showTuckedConditions,setShowTuckedConditions]=useState(false)
+  async function loadMyConditions() {
+    if (!patient.id) return
+    setLoadingConditions(true)
+    const { data } = await supabase.from('conditions').select('*').eq('patient_id', patient.id).order('diagnosed_year',{ascending:false})
+    setMyConditions(data||[])
+    setLoadingConditions(false)
+  }
+  useEffect(() => { loadMyConditions() }, [patient.id])
+  async function handleRemoveCondition(id) {
+    if (isReadOnly) return
+    await supabase.from('conditions').delete().eq('id', id)
+    loadMyConditions()
+    onSaved?.()
+  }
+  const isTuckedCondition = c => c.active===false || (c.severity==='mild' && !c.is_critical)
+  const conditionSearchMatch = conditionSearch.trim().toLowerCase()
+  const visibleConditions = conditionSearchMatch
+    ? myConditions.filter(c=>(c.condition_name||'').toLowerCase().includes(conditionSearchMatch))
+    : myConditions.filter(c=>!isTuckedCondition(c))
+  const tuckedConditions = myConditions.filter(isTuckedCondition)
+
   async function handleSaveContact() {
     if (isReadOnly) return
     setSavingContact(true)
@@ -11189,6 +11253,35 @@ function EditProfileScreen({ isEn, patient={}, onSaved, onSignOut, onViewBumpHea
         <input value={newSeverity} onChange={e=>setNewSeverity(e.target.value)} placeholder={isEn?'Severity (optional, e.g. Severe)':'嚴重程度（選填，例如：嚴重）'} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box'}}/>
         <Btn variant="primary" style={{width:'100%'}} onClick={handleAddAllergy} disabled={savingAllergy||!newAllergen.trim()}>{savingAllergy?'Adding…':(isEn?'+ Add allergy':'+ 新增過敏')}</Btn>
       </Card>
+
+      <SecLabel>{isEn?'Conditions':'病況'}</SecLabel>
+      {loadingConditions&&<div style={{textAlign:'center',fontSize:'12px',color:C.textMuted,padding:'10px'}}>{isEn?'Loading…':'載入中…'}</div>}
+      {!loadingConditions&&myConditions.length===0&&<div style={{fontSize:'12px',color:C.textMuted,padding:'4px 0 12px'}}>{isEn?'Nothing on file yet.':'暫無記錄。'}</div>}
+      {!loadingConditions&&myConditions.length>0&&<>
+        <input value={conditionSearch} onChange={e=>setConditionSearch(e.target.value)} placeholder={isEn?'Search conditions':'搜尋病況'} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box'}}/>
+        {visibleConditions.map(c=>(
+          <Card key={c.id} style={{padding:'10px 14px',marginBottom:'6px',display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+            <div>
+              <div style={{fontSize:'13px',fontWeight:600}}>{c.condition_name}</div>
+              <div style={{fontSize:'11px',color:C.textMuted}}>{[c.diagnosed_year,c.severity,c.active?(isEn?'active':'現患'):(isEn?'resolved':'已康復')].filter(Boolean).join(' · ')}</div>
+            </div>
+            <span onClick={()=>handleRemoveCondition(c.id)} style={{fontSize:'12px',color:C.red,cursor:'pointer'}}>{isEn?'Remove':'移除'}</span>
+          </Card>
+        ))}
+        {!conditionSearchMatch&&tuckedConditions.length>0&&(showTuckedConditions ? tuckedConditions.map(c=>(
+          <Card key={c.id} style={{padding:'10px 14px',marginBottom:'6px',display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+            <div>
+              <div style={{fontSize:'13px',fontWeight:600}}>{c.condition_name}</div>
+              <div style={{fontSize:'11px',color:C.textMuted}}>{[c.diagnosed_year,c.severity,c.active?(isEn?'active':'現患'):(isEn?'resolved':'已康復')].filter(Boolean).join(' · ')}</div>
+            </div>
+            <span onClick={()=>handleRemoveCondition(c.id)} style={{fontSize:'12px',color:C.red,cursor:'pointer'}}>{isEn?'Remove':'移除'}</span>
+          </Card>
+        )) : (
+          <div onClick={()=>setShowTuckedConditions(true)} style={{fontSize:'11.5px',color:C.textMuted,padding:'8px 2px',cursor:'pointer',lineHeight:1.5}}>
+            {isEn?`${tuckedConditions.length} resolved or minor condition${tuckedConditions.length===1?'':'s'} tucked away, not deleted - tap here to show them, or search above to find one by name.`:`${tuckedConditions.length}項已康復或輕微病況已收合，並未刪除 - 點擊顯示，或於上方搜尋名稱。`}
+          </div>
+        ))}
+      </>}
 
       <SecLabel>{isEn?'Family medical history':'家族病史'}</SecLabel>
       <div style={{background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'10px',padding:'10px 14px',marginBottom:'12px',fontSize:'11px',color:C.amber,lineHeight:1.5}}>
@@ -12173,6 +12266,7 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
   const rel = DEPENDENT_RELATIONSHIPS.find(r=>r.value===relationship) || DEPENDENT_RELATIONSHIPS[0]
 
   async function handleSubmit() {
+    if (relationship==='child' && !certFile) { setError('Birth certificate is required for a child profile.'); return }
     setSaving(true); setError(null)
     try {
       const [{ data: guardian }, { count: depCount }] = await Promise.all([
@@ -12266,7 +12360,13 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
             <option value="female">Female</option>
           </select>
         </div>
-        <div style={{fontSize:'12px',color:C.textMuted,marginBottom:'6px'}}>{rel.docLabel} (optional, can add later)</div>
+        {/* Birth certificate is now required for a child profile - it's
+            the one document this app ever anchors a dependent's identity
+            to before they have their own HKID (see HkidReminderBanner),
+            so "optional, add later" left that identity check unverified
+            indefinitely for exactly the profiles that need it most. Every
+            other relationship's doc stays optional, unchanged. */}
+        <div style={{fontSize:'12px',color:C.textMuted,marginBottom:'6px'}}>{rel.docLabel}{relationship==='child'?' (required)':' (optional, can add later)'}</div>
         <input type="file" accept="image/*,application/pdf" onChange={e=>setCertFile(e.target.files[0])} style={{width:'100%',marginBottom:'20px'}}/>
 
         <div onClick={()=>setIsDisabled(d=>!d)} style={{display:'flex',alignItems:'flex-start',gap:'10px',cursor:'pointer',marginBottom:isDisabled?'10px':'20px'}}>
@@ -12279,7 +12379,7 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
         </div>}
 
         {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'14px'}}>{error}</div>}
-        <Btn variant="primary" style={{width:'100%'}} onClick={handleSubmit} disabled={saving||!form.fullName||!form.dob||(relationship==='child'&&!form.sex)||(isDisabled&&!disabilityProofFile)}>{saving?'Creating…':'Create profile'}</Btn>
+        <Btn variant="primary" style={{width:'100%'}} onClick={handleSubmit} disabled={saving||!form.fullName||!form.dob||(relationship==='child'&&(!form.sex||!certFile))||(isDisabled&&!disabilityProofFile)}>{saving?'Creating…':'Create profile'}</Btn>
       </div>
     </div>
   )
