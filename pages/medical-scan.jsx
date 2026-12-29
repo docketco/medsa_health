@@ -123,22 +123,50 @@ export default function MedicalScanPage() {
   // 'contracted_institution'), each tagged with which kind it is - that
   // tag, not a user-picked track, is what decides which session-start
   // route finishLogin() calls below.
+  // Real gap found live-testing: the combined list below used to show
+  // literally every credentialed person at every clinic and every
+  // contracted institution nationwide, with no way to narrow it to your
+  // own. institutions already carries one real row per clinic (from
+  // /clinic-signup) and per contracted institution (from the Scan
+  // Domains approval flow), and staff_credentials.institution_id already
+  // points to it either way - so picking an institution first, then
+  // only loading that institution's staff, was already there to use.
+  const [institutionQuery, setInstitutionQuery] = useState('')
+  const [institutionResults, setInstitutionResults] = useState(null)
+  const [selectedInstitution, setSelectedInstitution] = useState(null)
   const [staffList, setStaffList] = useState(null)
   const [selectedStaff, setSelectedStaff] = useState(null)
   const [pin, setPin] = useState('')
   const [pinError, setPinError] = useState(null)
   const [checkingPin, setCheckingPin] = useState(false)
 
+  useEffect(() => {
+    const q = institutionQuery.trim()
+    if (q.length < 2) { setInstitutionResults(null); return }
+    const t = setTimeout(async () => {
+      const { data } = await supabase.from('institutions')
+        .select('id, name').in('institution_type', ['clinic', 'contracted_institution'])
+        .ilike('name', `%${q}%`).order('name').limit(15)
+      setInstitutionResults(data || [])
+    }, 250)
+    return () => clearTimeout(t)
+  }, [institutionQuery])
+
+  function handleChangeInstitution() {
+    setSelectedInstitution(null); setStaffList(null); setSelectedStaff(null)
+    setInstitutionQuery(''); setInstitutionResults(null)
+  }
+
   async function loadStaffList() {
     const { data } = await supabase.from('staff_credentials')
       .select('medsa_id, full_name, role, is_nurse, epc_link, status, institution_source')
-      .eq('status', 'active')
+      .eq('status', 'active').eq('institution_id', selectedInstitution.id)
     const combined = (data || [])
       .filter(s => ((EPC_ROLES.includes(s.role) || s.is_nurse) && s.epc_link) || s.institution_source === 'contracted_institution')
       .map(s => ({ ...s, _kind: s.institution_source === 'contracted_institution' ? 'institution_staff' : 'professional' }))
     setStaffList(combined)
   }
-  useEffect(() => { if (!restoring && !token) loadStaffList() }, [restoring, token])
+  useEffect(() => { if (!restoring && !token && selectedInstitution) loadStaffList() }, [restoring, token, selectedInstitution])
 
   async function handlePinConfirm() {
     if (!selectedStaff || !pin) return
@@ -221,12 +249,23 @@ export default function MedicalScanPage() {
 
         {restoring && <div style={{ textAlign: 'center', fontSize: '12px', color: C.textMuted }}>Loading…</div>}
 
-        {!token && (
+        {!token && !selectedInstitution && (
           <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
-            {selectedStaff && <div onClick={handleBackToStaffList} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← Back</div>}
+            <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Which clinic or institution are you with?</div>
+            <input type="text" value={institutionQuery} onChange={e => setInstitutionQuery(e.target.value)} placeholder="Start typing its name…" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box' }} />
+            {institutionResults && institutionResults.length === 0 && <div style={{ fontSize: '12px', color: C.textMuted, marginTop: '10px' }}>No match - check the spelling, or ask your clinic/institution's admin which name is on file.</div>}
+            {institutionResults && institutionResults.map(i => (
+              <div key={i.id} onClick={() => setSelectedInstitution(i)} style={{ padding: '10px 0', borderBottom: `0.5px solid ${C.border}`, cursor: 'pointer', fontSize: '13px' }}>{i.name}</div>
+            ))}
+          </div>
+        )}
+
+        {!token && selectedInstitution && (
+          <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
+            <div onClick={selectedStaff ? handleBackToStaffList : handleChangeInstitution} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← {selectedStaff ? 'Back' : `Not ${selectedInstitution.name}?`}</div>
             {!selectedStaff ? (
               <>
-                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Find your name</div>
+                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Find your name at {selectedInstitution.name}</div>
                 {staffList === null && <div style={{ fontSize: '12px', color: C.textMuted }}>Loading…</div>}
                 {staffList && staffList.length === 0 && <div style={{ fontSize: '12px', color: C.textMuted }}>No credentialed personnel found yet - a doctor/nurse needs a real e-PC on file, or ask whoever manages your institution's Medsa login to import you.</div>}
                 {staffList && staffList.map(s => (
