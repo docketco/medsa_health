@@ -12302,7 +12302,14 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
       })
       if (certFile) {
         const path = `${medsaId}/dependent-doc-${Date.now()}-${certFile.name}`
-        await supabase.storage.from('id-verification').upload(path, certFile)
+        // Real bug found live-testing: this upload's result was never
+        // checked, so a failed upload (missing bucket, size limit, etc)
+        // still went on to insert the attachment row and mark the child's
+        // birth_certificate_attachment_id as set - a "successful" record
+        // with no actual file behind it. Now it throws into the same
+        // catch block as every other step here instead of pretending.
+        const { error: upErr } = await supabase.storage.from('id-verification').upload(path, certFile)
+        if (upErr) throw new Error(`Could not upload the certificate - ${upErr.message}`)
         const { data: att } = await supabase.from('medical_record_attachments').insert({
           patient_id: child.id, category: relationship==='child' ? 'birth_certificate' : 'dependent_relationship_doc', file_url: path, file_name: certFile.name, verification_status: 'unverified',
         }).select().maybeSingle()
@@ -12310,7 +12317,8 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
       }
       if (isDisabled && disabilityProofFile) {
         const path = `${medsaId}/disability-proof-${Date.now()}-${disabilityProofFile.name}`
-        await supabase.storage.from('id-verification').upload(path, disabilityProofFile)
+        const { error: upErr } = await supabase.storage.from('id-verification').upload(path, disabilityProofFile)
+        if (upErr) throw new Error(`Could not upload the disability proof - ${upErr.message}`)
         const { data: att } = await supabase.from('medical_record_attachments').insert({
           patient_id: child.id, category: 'disability_proof', file_url: path, file_name: disabilityProofFile.name, verification_status: 'unverified',
         }).select().maybeSingle()
@@ -12524,11 +12532,13 @@ function AccountFlow({ onBack, onComplete }) {
       let idPath = null, selfiePath = null
       if (idFile) {
         idPath = `${idFolder}/id-${Date.now()}-${idFile.name}`
-        await supabase.storage.from('id-verification').upload(idPath, idFile)
+        const { error: upErr } = await supabase.storage.from('id-verification').upload(idPath, idFile)
+        if (upErr) throw new Error(`Could not upload your ID document - ${upErr.message}`)
       }
       if (selfieFile) {
         selfiePath = `${idFolder}/selfie-${Date.now()}-${selfieFile.name}`
-        await supabase.storage.from('id-verification').upload(selfiePath, selfieFile)
+        const { error: upErr } = await supabase.storage.from('id-verification').upload(selfiePath, selfieFile)
+        if (upErr) throw new Error(`Could not upload your selfie - ${upErr.message}`)
       }
 
       if (matched?.kind === 'claim') {
