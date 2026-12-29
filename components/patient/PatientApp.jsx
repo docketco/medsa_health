@@ -8,6 +8,7 @@ import { fetchAndDownloadConsultationReceipt, fetchAndDownloadTreatmentPlanRecei
 import { subscribeIncomingCalls } from '../../lib/videoCallSignal'
 import { ageDaysBetween, percentileBands, growthPercentile, WHO_MAX_AGE_DAYS } from '../../lib/whoGrowth'
 import { searchPregnancyDrugSafety } from '../../lib/pregnancyDrugSafety'
+import { GOVERNMENT_SCHEME_LABELS } from '../../lib/governmentSchemes'
 import { IAM_SMART_ENABLED, COMMUNITY_ENABLED } from '../../lib/featureFlags'
 import MedsaLogo from '../shared/MedsaLogo'
 import C from '../shared/colours'
@@ -3382,10 +3383,7 @@ function DoctorsScreen({ isEn, patient={} }) {
     public_dh: 'Department of Health Clinic',
     cap633_licensed: 'Licensed Private Facility',
     general_private: 'Private Practice',
-    cdcc: 'Chronic Disease Co-Care Scheme',
-    dhc_network: 'District Health Centre Network',
-    ehcv: 'Elderly Health Care Voucher',
-    vaccination_subsidy: 'Vaccination Subsidy Scheme',
+    ...GOVERNMENT_SCHEME_LABELS,
   }
   const schemeLabel = (s) => SCHEME_LABELS[s] || s.replace(/_/g,' ')
   // Real upcoming dates starting today, not a fixed hardcoded month - this
@@ -3691,8 +3689,8 @@ function DoctorsScreen({ isEn, patient={} }) {
                   {doc.registrationNumber&&` · MCHK ${doc.registrationNumber}`}
                 </div>}
                 {doc.videoConsultEnabled&&<div style={{fontSize:'10px',color:C.blue,fontWeight:600,marginTop:'4px'}}>{'◈ '}{isEn?'Video consultation available':'提供視像診症'}</div>}
-                {(doc.schemes||[]).filter(s=>['cdcc','dhc_network','ehcv','vaccination_subsidy'].includes(s)).length>0&&<div style={{display:'flex',gap:'8px',marginTop:'4px',alignItems:'center',flexWrap:'wrap'}}>
-                  {(doc.schemes||[]).filter(s=>['cdcc','dhc_network','ehcv','vaccination_subsidy'].includes(s)).map(s=>(
+                {(doc.schemes||[]).length>0&&<div style={{display:'flex',gap:'8px',marginTop:'4px',alignItems:'center',flexWrap:'wrap'}}>
+                  {(doc.schemes||[]).map(s=>(
                     <span key={s} style={{fontSize:'10px',background:C.card,color:C.textMuted,padding:'2px 8px',borderRadius:'20px',fontWeight:500}}>{schemeLabel(s)}</span>
                   ))}
                 </div>}

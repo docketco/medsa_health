@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { supabase } from '../lib/supabase'
 import C from '../components/shared/colours'
+import { GOVERNMENT_SCHEMES } from '../lib/governmentSchemes'
 
 // medsa.health/clinic-signup - the actual missing piece. StaffLogin only
 // ever worked for a clinic that already had an institution row and at
@@ -30,9 +31,11 @@ export default function ClinicSignupPage() {
   const [phone, setPhone] = useState('')
   const [address, setAddress] = useState('')
   const [schemes, setSchemes] = useState([])
+  const [otherScheme, setOtherScheme] = useState('')
   const [adminFirstName, setAdminFirstName] = useState('')
   const [adminLastName, setAdminLastName] = useState('')
   const [adminEmail, setAdminEmail] = useState('')
+  const [adminEmailConfirm, setAdminEmailConfirm] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
   const [verificationResult, setVerificationResult] = useState(null)
@@ -41,6 +44,7 @@ export default function ClinicSignupPage() {
     setError(null)
     if (!clinicName.trim()) { setError('Clinic name is required.'); return }
     if (!adminFirstName.trim() || !adminEmail.trim()) { setError('Your name and email are required.'); return }
+    if (adminEmail.trim().toLowerCase() !== adminEmailConfirm.trim().toLowerCase()) { setError('Email and confirm email don\'t match.'); return }
     setSaving(true)
     try {
       // Real check against the live registries - same one used
@@ -65,6 +69,7 @@ export default function ClinicSignupPage() {
       // credentials row or password gets created yet - that only happens
       // once an admin approves (see ClinicSignupsTab in medsa-admin.jsx),
       // same real gate /institution-signup already has.
+      const allSchemes = otherScheme.trim() ? [...schemes, otherScheme.trim()] : schemes
       const { error: instErr } = await supabase.from('institutions').insert({
         name: clinicName.trim(), medicine_type: medicineType,
         onboarding_status: 'pending_review', created_by_name: `${adminFirstName} ${adminLastName}`.trim(),
@@ -72,7 +77,7 @@ export default function ClinicSignupPage() {
         business_registration_number: businessRegNumber.trim() || null,
         orphf_code: orphfCode.trim() || null, phone: phone.trim() || null, address: address.trim() || null,
         verification_status: verification.overall_status || verification.status || 'unchecked',
-        government_schemes: schemes.length ? schemes : null,
+        government_schemes: allSchemes.length ? allSchemes : null,
       }).select('id').maybeSingle()
       if (instErr) throw instErr
 
@@ -119,22 +124,25 @@ export default function ClinicSignupPage() {
         <input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="Clinic phone number" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'10px'}}/>
         <input value={address} onChange={e=>setAddress(e.target.value)} placeholder="Clinic address" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'10px'}}/>
 
-        <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Government schemes participated in (self-declared)</div>
-        <div style={{marginBottom:'18px'}}>
-          {[['cdcc','Chronic Disease Co-Care (CDCC)'],['dhc_network','District Health Centre Network'],['ehcv','Elderly Health Care Voucher (EHCV)'],['vaccination_subsidy','Vaccination Subsidy Scheme']].map(([key,label])=>(
+        <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Government schemes participated in (self-declared, optional)</div>
+        <div style={{marginBottom:'10px'}}>
+          {GOVERNMENT_SCHEMES.map(([key,label])=>(
             <label key={key} style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'12px',color:C.textSub,marginBottom:'6px',cursor:'pointer'}}>
               <input type="checkbox" checked={schemes.includes(key)} onChange={e=>setSchemes(s=>e.target.checked?[...s,key]:s.filter(x=>x!==key))}/>
               {label}
             </label>
           ))}
         </div>
+        <input value={otherScheme} onChange={e=>setOtherScheme(e.target.value)} placeholder="Other scheme not listed above (optional)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'18px'}}/>
 
         <div style={{fontSize:'12px',fontWeight:600,marginBottom:'10px'}}>Your account (Practice Manager)</div>
         <div style={{display:'flex',gap:'8px',marginBottom:'10px'}}>
           <input value={adminFirstName} onChange={e=>setAdminFirstName(e.target.value)} placeholder="First name" style={{flex:1,border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px',fontSize:'14px',boxSizing:'border-box'}}/>
           <input value={adminLastName} onChange={e=>setAdminLastName(e.target.value)} placeholder="Last name" style={{flex:1,border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px',fontSize:'14px',boxSizing:'border-box'}}/>
         </div>
-        <input value={adminEmail} onChange={e=>setAdminEmail(e.target.value)} placeholder="Email" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'14px'}}/>
+        <input value={adminEmail} onChange={e=>setAdminEmail(e.target.value)} placeholder="Email" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'10px'}}/>
+        <input value={adminEmailConfirm} onChange={e=>setAdminEmailConfirm(e.target.value)} placeholder="Confirm email" style={{width:'100%',border:`0.5px solid ${adminEmailConfirm&&adminEmail.trim().toLowerCase()!==adminEmailConfirm.trim().toLowerCase()?C.red:C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
+        {adminEmailConfirm && adminEmail.trim().toLowerCase()!==adminEmailConfirm.trim().toLowerCase() && <div style={{fontSize:'11px',color:C.red,marginBottom:'8px'}}>Emails don't match</div>}
 
         {error && <div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{error}</div>}
         <button onClick={handleSubmit} disabled={saving} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontWeight:600,cursor:'pointer'}}>{saving?(stage==='verifying'?'Verifying registration...':'Submitting...'):'Submit for review'}</button>

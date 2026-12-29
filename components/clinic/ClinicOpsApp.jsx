@@ -6,6 +6,7 @@ import { getInsuranceAdapter, calculatePlatformClaimFee, calculatePaymentProcess
 import { fetchAndDownloadConsultationReceipt, fetchAndDownloadTreatmentPlanReceipt } from '../../lib/receiptPdf'
 import { broadcastIncomingCall } from '../../lib/videoCallSignal'
 import { resolveScannedPatient } from '../../lib/scannedPatientCode'
+import { GOVERNMENT_SCHEMES } from '../../lib/governmentSchemes'
 import QrScanner from '../QrScanner'
 import C from '../shared/colours'
 import Icon from '../shared/Icon'
@@ -4572,6 +4573,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
   const [newIsNurse,setNewIsNurse]=useState(false)
   const [newMchkDeclared,setNewMchkDeclared]=useState(false)
   const [newSchemes,setNewSchemes]=useState([])
+  const [newOtherScheme,setNewOtherScheme]=useState('')
   const [onboardError,setOnboardError]=useState(null)
   const [bulkImportResult,setBulkImportResult]=useState(null)
   const [newPin,setNewPin]=useState('')
@@ -4794,7 +4796,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       is_nurse: newRole==='clinic_assistant' ? newIsNurse : false,
       mchk_declaration_agreed: newRole==='doctor' ? newMchkDeclared : false,
       mchk_declaration_timestamp: (newRole==='doctor' && newMchkDeclared) ? new Date().toISOString() : null,
-      schemes: newRole==='doctor' ? newSchemes : null,
+      schemes: newRole==='doctor' ? (newOtherScheme.trim() ? [...newSchemes, newOtherScheme.trim()] : newSchemes) : null,
       disciplinary_status:newDisciplinary, onboarded_by:staffMember?.name, status:'active',
       verification_status:'verified',
       practitioner_portal_enabled: newRole==='doctor' || (newRole==='clinic_assistant' && newIsNurse),
@@ -4808,7 +4810,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
     if (pwErr) { setOnboardError(`Staff created, but setting password failed: ${pwErr.message}`); return }
     setShowOnboard(false)
     setNewFirstName('');setNewLastName('');setNewEmail('');setNewDept('');setNewReg('');setNewExpiry('');setNewDisciplinary('clear');setNewPin('');setNewPinConfirm('');setUploadedDocUrl(null);setUploadedDocName(null)
-    setNewSex('');setNewDob('');setNewEpcLink('');setNewHkid('');setNewIsNurse(false);setNewMchkDeclared(false);setNewSchemes([]);setNewRegisteringBody('')
+    setNewSex('');setNewDob('');setNewEpcLink('');setNewHkid('');setNewIsNurse(false);setNewMchkDeclared(false);setNewSchemes([]);setNewOtherScheme('');setNewRegisteringBody('')
     load()
   }
 
@@ -4946,13 +4948,15 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
             I confirm that my published service details, fees, and qualifications are accurate, non-exaggerated, and comply with Section 5 and Appendix D of the MCHK Code of Professional Conduct.
           </label>}
           {newRole==='doctor'&&<div style={{marginBottom:'14px'}}>
-            <div style={{fontSize:'12px',color:C.textSub,marginBottom:'6px'}}>Government schemes participated in (self-declared)</div>
-            {[['cdcc','Chronic Disease Co-Care (CDCC)'],['dhc_network','District Health Centre Network'],['ehcv','Elderly Health Care Voucher (EHCV)'],['vaccination_subsidy','Vaccination Subsidy Scheme']].map(([key,label])=>(
+            <div style={{fontSize:'12px',color:C.textSub,marginBottom:'6px'}}>Government schemes participated in (self-declared, optional)</div>
+            {GOVERNMENT_SCHEMES.map(([key,label])=>(
               <label key={key} style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'12px',color:C.textSub,marginBottom:'6px',cursor:'pointer'}}>
                 <input type="checkbox" checked={newSchemes.includes(key)} onChange={e=>setNewSchemes(s=>e.target.checked?[...s,key]:s.filter(x=>x!==key))}/>
                 {label}
               </label>
             ))}
+            <input value={newOtherScheme} onChange={e=>setNewOtherScheme(e.target.value)} placeholder="Other scheme not listed above (optional)"
+              style={{width:'100%',padding:'8px',fontSize:'12px',marginTop:'4px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
           </div>}
           {onboardError&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px',padding:'8px 10px',background:C.redLight,borderRadius:'8px'}}>{onboardError}</div>}
           <div style={{display:'flex',gap:'8px'}}>
