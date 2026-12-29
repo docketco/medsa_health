@@ -4957,6 +4957,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
             ))}
             <input value={newOtherScheme} onChange={e=>setNewOtherScheme(e.target.value)} placeholder="Other scheme not listed above (optional)"
               style={{width:'100%',padding:'8px',fontSize:'12px',marginTop:'4px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
+            <div style={{fontSize:'10px',color:C.textMuted,marginTop:'6px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet.</div>
           </div>}
           {onboardError&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px',padding:'8px 10px',background:C.redLight,borderRadius:'8px'}}>{onboardError}</div>}
           <div style={{display:'flex',gap:'8px'}}>

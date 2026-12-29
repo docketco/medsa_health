@@ -3660,6 +3660,7 @@ function DoctorsScreen({ isEn, patient={} }) {
           </div>
         </div>
         {locationError&&<div style={{fontSize:'10px',color:'#ffe066',marginTop:'6px'}}>{locationError}</div>}
+        {filterScheme&&<div style={{fontSize:'10px',color:'#ffe066',marginTop:'6px',lineHeight:1.4}}>{isEn?'These are self-declared by each clinic/doctor as a search filter - Medsa doesn\'t process the billing or subsidy for any scheme yet. Confirm coverage directly with them.':'這些由各診所/醫生自行申報，僅作搜尋篩選之用 - Medsa 暫未處理任何計劃的帳單或資助，請直接向診所確認。'}</div>}
       </div>
       <div style={{display:'flex',background:C.cream,borderBottom:`0.5px solid ${C.border}`}}>
         {[['search',isEn?'Find doctors':'尋找醫生'],['book',isEn?'Book':'預約'],['payments',isEn?'Payments':'付款']].map(([k,l])=>(
