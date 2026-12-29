@@ -1805,6 +1805,19 @@ function ScanDomainsTab() {
             </div>
 
             {(() => {
+              // REAL BUG, caught live-testing: approving a self-serve
+              // request flips request_status to 'approved', which moves
+              // the row out of the "Pending" section (where approveResult
+              // was being shown) and into THIS list on the very next
+              // load() - so the one-time temp password never showed up
+              // anywhere at all, leaving no way to sign into
+              // /institution-portal. Same shape as the newLoginResult fix
+              // below, just needed its own check here too since approval
+              // and the manual "Create institution login" button are two
+              // different actions whose rows can each land in this list.
+              if (approveResult?.domainId === d.id) {
+                return <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.border}`,paddingTop:'10px',fontSize:'12px',color:C.green}}>Approved. Login: <b>{approveResult.loginIdentifier}</b> · Temp password: <b>{approveResult.tempPassword}</b> - write these down, shown once. {approveResult.emailSent?'Also emailed to them.':"Email wasn't sent (no email provider configured) - relay this to them directly."}</div>
+              }
               // newLoginResult check comes first and keyed by domainId -
               // the account-exists branch below would otherwise take over
               // as soon as load() refetches (which it does right after
