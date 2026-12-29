@@ -115,11 +115,13 @@ export default function InstitutionPortalPage() {
   }
 
   const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [resetError, setResetError] = useState(null)
   const [resetting, setResetting] = useState(false)
+  const passwordsMismatch = confirmPassword.length > 0 && newPassword !== confirmPassword
 
   async function handleResetPassword() {
-    if (!newPassword) return
+    if (!newPassword || newPassword !== confirmPassword) return
     setResetting(true); setResetError(null)
     const res = await fetch('/api/institution/account', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -128,7 +130,7 @@ export default function InstitutionPortalPage() {
     const data = await res.json()
     setResetting(false)
     if (data.status !== 'OK') { setResetError(data.message || 'Could not set your new password - try a stronger one.'); return }
-    setMustResetPassword(false); setNewPassword('')
+    setMustResetPassword(false); setNewPassword(''); setConfirmPassword('')
   }
 
   // ── Staff roster, once logged in and past the forced reset ─────────────
@@ -204,9 +206,11 @@ export default function InstitutionPortalPage() {
           <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
             <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Choose your own password</div>
             <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>This login is still using its one-time temporary password - set a real one to continue.</div>
-            <input type="password" value={newPassword} onChange={e => { setNewPassword(e.target.value); setResetError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !resetting && newPassword) handleResetPassword() }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+            <input type="password" value={newPassword} onChange={e => { setNewPassword(e.target.value); setResetError(null) }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+            <input type="password" value={confirmPassword} onChange={e => { setConfirmPassword(e.target.value); setResetError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !resetting && newPassword && !passwordsMismatch && confirmPassword) handleResetPassword() }} placeholder="Confirm password" style={{ width: '100%', border: `0.5px solid ${passwordsMismatch ? C.red : C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: passwordsMismatch ? '4px' : '8px' }} />
+            {passwordsMismatch && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>Passwords don't match.</div>}
             {resetError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{resetError}</div>}
-            <button onClick={handleResetPassword} disabled={resetting || !newPassword} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{resetting ? 'Saving…' : 'Set password & continue'}</button>
+            <button onClick={handleResetPassword} disabled={resetting || !newPassword || !confirmPassword || passwordsMismatch} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{resetting ? 'Saving…' : 'Set password & continue'}</button>
           </div>
         )}
 
