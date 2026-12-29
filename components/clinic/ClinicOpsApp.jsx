@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { STAFF_CREDENTIALS_SAFE_COLUMNS } from '../../lib/staffCredentialsColumns'
+import { generateTempPassword } from '../../lib/tempPassword'
 import { hkWallTimeToUTC, hkParts, hkHHMM, hkDayBounds } from '../../lib/hkTime'
 import { getInsuranceAdapter, calculatePlatformClaimFee, calculatePaymentProcessingFee, findEligiblePlans, buildFeeBreakdown } from '../../lib/insuranceAdapter'
 import { fetchAndDownloadConsultationReceipt, fetchAndDownloadTreatmentPlanReceipt } from '../../lib/receiptPdf'
@@ -333,15 +334,6 @@ function parseCSV(text) {
 // wherever an account is created without the person present to set
 // their own password, so no two accounts (and no deployed source file)
 // ever carry the same guessable default.
-function generateTempPassword() {
-  const words = ['Coral','Willow','Amber','Cedar','Harbor','Lotus','Maple','Ridge','Delta','Ember']
-  const word = words[Math.floor(Math.random()*words.length)]
-  const digits = Math.floor(1000 + Math.random()*9000)
-  const symbols = ['!','#','$','%','*']
-  const symbol = symbols[Math.floor(Math.random()*symbols.length)]
-  return `${word}${digits}${symbol}`
-}
-
 function StaffLogin({ onLogin, kickedOutMessage }) {
   const [staff,setStaff]=useState([])
   const [loading,setLoading]=useState(false) // nothing to load until an institution is picked below
@@ -4587,8 +4579,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
   const [newOtherScheme,setNewOtherScheme]=useState('')
   const [onboardError,setOnboardError]=useState(null)
   const [bulkImportResult,setBulkImportResult]=useState(null)
-  const [newPin,setNewPin]=useState('')
-  const [newPinConfirm,setNewPinConfirm]=useState('')
+  const [onboardResult,setOnboardResult]=useState(null)
   const [uploadedDocUrl,setUploadedDocUrl]=useState(null)
   const [uploadedDocName,setUploadedDocName]=useState(null)
   const [uploading,setUploading]=useState(false)
@@ -4753,13 +4744,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
     // which field was the problem.
     if (!newFirstName) { setOnboardError('First name is required.'); return }
     if (!newDept) { setOnboardError('Department is required.'); return }
-    if (!newPin) { setOnboardError('A password is required.'); return }
-    if (!newEmail?.trim()) { setOnboardError('Email is required - it\'s how this person resets their own password later.'); return }
-    if (newPin.length < 8) { setOnboardError('Password must be at least 8 characters.'); return }
-    if (!/[0-9]/.test(newPin)) { setOnboardError('Password must contain at least one number.'); return }
-    if (!/[A-Z]/.test(newPin)) { setOnboardError('Password must contain at least one capital letter.'); return }
-    if (!/[^A-Za-z0-9]/.test(newPin)) { setOnboardError('Password must contain at least one special character.'); return }
-    if (newPin !== newPinConfirm) { setOnboardError('Password and confirmation don\'t match.'); return }
+    if (!newEmail?.trim()) { setOnboardError('Email is required - it\'s how this person gets their temp password and resets it later.'); return }
     if (newRole==='doctor' && !newDob) { setOnboardError('Date of birth is required for a doctor account.'); return }
     // Real bug this fixes: the Onboard button was silently DISABLED
     // (not clickable at all, no message) whenever this checkbox wasn't
@@ -4822,15 +4807,31 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       verification_status:'verified',
       practitioner_portal_enabled: newRole==='doctor' || (newRole==='clinic_assistant' && newIsNurse),
       practitioner_portal_granted_by: 'onboarding', practitioner_portal_granted_at: new Date().toISOString(),
+      // Per your call: unified with bulk CSV import's mechanism instead
+      // of the practice manager typing a password in themselves - a
+      // real, random one-time temp password generated and emailed here
+      // too, forced change on first login, same as every other
+      // onboarding path.
+      must_change_password: true,
     })
     if (onboardErr) { setSaving(false); setOnboardError(onboardErr.message); return }
-    // Real hashing happens here, server-side inside Postgres - the plain
-    // password entered above is never written to any column directly.
-    const { error: pwErr } = await supabase.rpc('set_staff_password', { p_medsa_id: newMedsaId, p_new_password: newPin })
+    const tempPassword = generateTempPassword()
+    const { error: pwErr } = await supabase.rpc('set_staff_password', { p_medsa_id: newMedsaId, p_new_password: tempPassword })
+    if (pwErr) { setSaving(false); setOnboardError(`Staff created, but setting password failed: ${pwErr.message}`); return }
+    const scanAccess = (newRole==='doctor' || newIsNurse) && !!newEpcLink?.trim()
+    let scanTempPassword = null
+    if (scanAccess) {
+      scanTempPassword = generateTempPassword()
+      await supabase.rpc('set_staff_scan_password', { p_medsa_id: newMedsaId, p_new_password: scanTempPassword })
+    }
+    fetch('/api/staff/send_onboarding_email', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ email: newEmail.trim(), fullName: `${newFirstName}${newLastName?' '+newLastName:''}`, medsaId: newMedsaId, tempPassword, scanAccess, scanTempPassword }),
+    }).catch(()=>{})
     setSaving(false)
-    if (pwErr) { setOnboardError(`Staff created, but setting password failed: ${pwErr.message}`); return }
+    setOnboardResult({ name: `${newFirstName}${newLastName?' '+newLastName:''}`, tempPassword, scanTempPassword })
     setShowOnboard(false)
-    setNewFirstName('');setNewLastName('');setNewEmail('');setNewDept('');setNewReg('');setNewExpiry('');setNewDisciplinary('clear');setNewPin('');setNewPinConfirm('');setUploadedDocUrl(null);setUploadedDocName(null)
+    setNewFirstName('');setNewLastName('');setNewEmail('');setNewDept('');setNewReg('');setNewExpiry('');setNewDisciplinary('clear');setUploadedDocUrl(null);setUploadedDocName(null)
     setNewSex('');setNewDob('');setNewEpcLink('');setNewHkid('');setNewIsNurse(false);setNewMchkDeclared(false);setNewSchemes([]);setNewOtherScheme('');setNewRegisteringBody('')
     load()
   }
@@ -4957,9 +4958,6 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
             <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>e.target.files[0]&&handleDocUpload(e.target.files[0])}/>
           </label>
           {uploading&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px'}}>Uploading…</div>}
-          <input type="password" value={newPin} onChange={e=>setNewPin(e.target.value)} placeholder="Password (8+ chars, 1 number, 1 capital, 1 special)" style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box'}}/>
-          <input type="password" value={newPinConfirm} onChange={e=>setNewPinConfirm(e.target.value)} placeholder="Confirm password" style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box',border:newPinConfirm&&newPinConfirm!==newPin?`1px solid ${C.red}`:undefined}}/>
-          {newPinConfirm&&newPinConfirm!==newPin&&<div style={{fontSize:'11px',color:C.red,marginTop:'-6px',marginBottom:'10px'}}>Passwords don't match.</div>}
           <select value={newDisciplinary} onChange={e=>setNewDisciplinary(e.target.value)} style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'14px'}}>
             <option value="clear">Disciplinary: Clear</option>
             <option value="flagged">Disciplinary: Flagged</option>
@@ -4981,6 +4979,9 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
             <div style={{fontSize:'10px',color:C.textMuted,marginTop:'6px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet.</div>
           </div>}
           {onboardError&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px',padding:'8px 10px',background:C.redLight,borderRadius:'8px'}}>{onboardError}</div>}
+          {onboardResult&&<div style={{fontSize:'12px',color:C.green,marginBottom:'10px',padding:'8px 10px',background:C.greenXLight,borderRadius:'8px',lineHeight:1.5}}>
+            {onboardResult.name} onboarded. One-time temp password - ClinicOps: <b>{onboardResult.tempPassword}</b>{onboardResult.scanTempPassword?<> · medical-scan: <b>{onboardResult.scanTempPassword}</b></>:null}. Also emailed where possible (best-effort).
+          </div>}
           <div style={{display:'flex',gap:'8px'}}>
             <button onClick={()=>setShowOnboard(false)} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',cursor:'pointer'}}>Cancel</button>
             {/* Real bug this fixes: this button used to be disabled outright

@@ -18,6 +18,7 @@ import { AD_PRICING_MONTH_OPTIONS, monthsLabel } from '../lib/adPricingMenu'
 import { REFERRAL_FEE_ENABLED } from '../lib/featureFlags'
 import { GOVERNMENT_SCHEMES } from '../lib/governmentSchemes'
 import { STAFF_CREDENTIALS_SAFE_COLUMNS } from '../lib/staffCredentialsColumns'
+import { generateTempPassword } from '../lib/tempPassword'
 import Icon from '../components/shared/Icon'
 import { SecLabel } from '../components/shared/UI'
 import { PlanManager, InsuranceAdminClaimsLog, AgentClaimView } from '../components/insurance/InsuranceApp'
@@ -260,7 +261,7 @@ function TpaClinicsTab() {
 
   async function handleResetPassword(clinic) {
     setResettingId(clinic.id)
-    const tempPassword = `Temp${Math.floor(1000+Math.random()*9000)}!`
+    const tempPassword = generateTempPassword()
     const res = await fetch('/api/admin/set_external_clinic_password', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ clinicId: clinic.id, newPassword: tempPassword }),
@@ -1583,14 +1584,6 @@ function CompanyPlansManager({ company, onBack }) {
 // leaving just stops being able to send from that domain, which Medsa
 // never has to manage. fd.gov.hk/ha.org.hk are pre-seeded as the two
 // government services already trusted before this existed.
-function generateTempPassword() {
-  const words = ['Coral','Willow','Amber','Cedar','Harbor','Lotus','Maple','Ridge','Delta','Ember']
-  const word = words[Math.floor(Math.random()*words.length)]
-  const digits = Math.floor(1000 + Math.random()*9000)
-  const symbols = ['!','#','$','%','*']
-  const symbol = symbols[Math.floor(Math.random()*symbols.length)]
-  return `${word}${digits}${symbol}`
-}
 
 function ScanDomainsTab() {
   const [domains, setDomains] = useState([])
@@ -2114,6 +2107,75 @@ function ClinicsTab() {
     setStaffByClinic(prev => ({ ...prev, [clinicId]: prev[clinicId].filter(s => s.id !== person.id) }))
   }
 
+  // The backup half of the above: a practice manager can't always do
+  // their own CSV import or single onboard (locked out, on leave,
+  // import keeps failing) - this lets Medsa staff onboard someone
+  // directly, same temp-password-and-email mechanism as every other
+  // onboarding path, without needing the clinic's own account at all.
+  const [addStaffId, setAddStaffId] = useState(null)
+  const [addStaffForm, setAddStaffForm] = useState({ fullName:'', email:'', role:'doctor', department:'', epcLink:'', hkid:'', dob:'', isNurse:false })
+  const [addStaffError, setAddStaffError] = useState(null)
+  const [addStaffResult, setAddStaffResult] = useState(null)
+  const [addingStaff, setAddingStaff] = useState(false)
+  function openAddStaff(clinicId) {
+    setAddStaffId(addStaffId===clinicId ? null : clinicId)
+    setAddStaffForm({ fullName:'', email:'', role:'doctor', department:'', epcLink:'', hkid:'', dob:'', isNurse:false })
+    setAddStaffError(null); setAddStaffResult(null)
+  }
+  async function handleAdminAddStaff(clinicId) {
+    const f = addStaffForm
+    if (!f.fullName.trim()) { setAddStaffError('Full name is required.'); return }
+    if (!f.email.trim()) { setAddStaffError('Email is required - it\'s how they get their temp password(s).'); return }
+    if (!f.department.trim()) { setAddStaffError('Department is required.'); return }
+    if (f.role==='doctor' && !f.dob) { setAddStaffError('Date of birth is required for a doctor account.'); return }
+    const needsEpc = f.role==='doctor' || (f.role==='clinic_assistant' && f.isNurse)
+    if (needsEpc && (!f.epcLink.trim() || !f.hkid.trim())) { setAddStaffError('A real e-PC link and HKID are both required for a doctor or nurse account.'); return }
+    setAddingStaff(true); setAddStaffError(null)
+    let practitionerIdentityId = null
+    if (needsEpc) {
+      const { data: existingIdentity } = await supabase.from('practitioner_identities')
+        .select('id').eq('hkid', f.hkid.trim()).eq('epc_link', f.epcLink.trim()).maybeSingle()
+      practitionerIdentityId = existingIdentity?.id || null
+      if (!practitionerIdentityId) {
+        const { data: newIdentity, error: identityErr } = await supabase.from('practitioner_identities')
+          .insert({ hkid: f.hkid.trim(), epc_link: f.epcLink.trim(), full_name: f.fullName.trim() }).select().maybeSingle()
+        if (identityErr) { setAddingStaff(false); setAddStaffError(identityErr.message); return }
+        practitionerIdentityId = newIdentity?.id || null
+      }
+    }
+    const medsaId = `MED-${Date.now().toString(36).toUpperCase()}`
+    const { error: insertErr } = await supabase.from('staff_credentials').insert({
+      institution_source:'clinic_ops', institution_id:clinicId, medsa_id:medsaId,
+      full_name:f.fullName.trim(), email:f.email.trim(), role:f.role, department:f.department.trim(),
+      date_of_birth:f.dob||null, has_epc:!!f.epcLink.trim(), epc_link:f.epcLink.trim()||null,
+      hkid:needsEpc?f.hkid.trim():null, practitioner_identity_id:practitionerIdentityId,
+      is_nurse:f.role==='clinic_assistant'?f.isNurse:false,
+      disciplinary_status:'clear', onboarded_by:'medsa-admin', status:'active', verification_status:'verified',
+      practitioner_portal_enabled: f.role==='doctor' || (f.role==='clinic_assistant' && f.isNurse),
+      practitioner_portal_granted_by:'onboarding', practitioner_portal_granted_at:new Date().toISOString(),
+      must_change_password:true,
+    })
+    if (insertErr) { setAddingStaff(false); setAddStaffError(insertErr.message); return }
+    const tempPassword = generateTempPassword()
+    const { error: pwErr } = await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
+    if (pwErr) { setAddingStaff(false); setAddStaffError(`Staff created, but setting password failed: ${pwErr.message}`); return }
+    let scanTempPassword = null
+    if (needsEpc) {
+      scanTempPassword = generateTempPassword()
+      await supabase.rpc('set_staff_scan_password', { p_medsa_id: medsaId, p_new_password: scanTempPassword })
+    }
+    fetch('/api/staff/send_onboarding_email', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ email: f.email.trim(), fullName: f.fullName.trim(), medsaId, tempPassword, scanAccess: needsEpc, scanTempPassword }),
+    }).catch(()=>{})
+    setAddingStaff(false)
+    setAddStaffResult({ name: f.fullName.trim(), tempPassword, scanTempPassword })
+    const { data: refreshed } = await supabase.from('staff_credentials').select(STAFF_CREDENTIALS_SAFE_COLUMNS)
+      .eq('institution_id', clinicId).eq('status', 'active').order('full_name')
+    setStaffByClinic(prev => ({ ...prev, [clinicId]: refreshed || [] }))
+    setExpandedStaffId(clinicId)
+  }
+
   // Real gap found live-testing: /clinic-signup used to create a fully
   // active admin login with real prescribing/billing access the instant
   // the form was submitted - no Medsa review at all, unlike /institution-
@@ -2130,7 +2192,7 @@ function ClinicsTab() {
   async function handleApproveSignup(inst) {
     setApprovingSignupId(inst.id); setSignupError(null)
     const medsaId = `MED-${Date.now().toString(36).toUpperCase()}`
-    const tempPassword = `Temp${Math.floor(1000+Math.random()*9000)}!`
+    const tempPassword = generateTempPassword()
     const { error: staffErr } = await supabase.from('staff_credentials').insert({
       institution_source: 'clinic_ops', institution_id: inst.id, medsa_id: medsaId,
       full_name: inst.created_by_name, email: inst.created_by_email, role: 'admin', department: 'All departments',
@@ -2199,7 +2261,7 @@ function ClinicsTab() {
     if (instErr) { setResult({ error: instErr.message }); setSaving(false); return }
 
     const medsaId = `MED-${Date.now().toString(36).toUpperCase()}`
-    const tempPassword = `Temp${Math.floor(1000+Math.random()*9000)}!`
+    const tempPassword = generateTempPassword()
     await supabase.from('staff_credentials').insert({
       institution_source: 'clinic_ops', institution_id: institution.id, medsa_id: medsaId,
       full_name: form.adminName.trim(), email: form.adminEmail.trim(), role: 'admin', department: 'All departments',
@@ -2315,7 +2377,32 @@ function ClinicsTab() {
                   <button onClick={()=>handleRenew(c)} disabled={!renewDate} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
                 </div>
               : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginTop:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date</button>}
-            <button onClick={()=>handleToggleStaff(c.id)} style={{width:'100%',marginTop:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{expandedStaffId===c.id?'Hide staff':'View staff'}</button>
+            <div style={{display:'flex',gap:'6px',marginTop:'8px'}}>
+              <button onClick={()=>handleToggleStaff(c.id)} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{expandedStaffId===c.id?'Hide staff':'View staff'}</button>
+              <button onClick={()=>openAddStaff(c.id)} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{addStaffId===c.id?'Cancel add':'+ Add staff'}</button>
+            </div>
+            {addStaffId===c.id&&<div style={{marginTop:'8px',background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'12px'}}>
+              <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'8px',lineHeight:1.4}}>Backup path only - normally the clinic's own practice manager onboards their staff. Use this when they can't (locked out, CSV import failing, etc). Same temp-password-and-email mechanism as their own onboarding.</div>
+              <input value={addStaffForm.fullName} onChange={e=>setAddStaffForm(s=>({...s,fullName:e.target.value}))} placeholder="Full name" style={{width:'100%',padding:'8px',fontSize:'12px',marginBottom:'6px',boxSizing:'border-box'}}/>
+              <input value={addStaffForm.email} onChange={e=>setAddStaffForm(s=>({...s,email:e.target.value}))} placeholder="Email" style={{width:'100%',padding:'8px',fontSize:'12px',marginBottom:'6px',boxSizing:'border-box'}}/>
+              <select value={addStaffForm.role} onChange={e=>setAddStaffForm(s=>({...s,role:e.target.value}))} style={{width:'100%',padding:'8px',fontSize:'12px',marginBottom:'6px'}}>
+                <option value="doctor">Doctor</option>
+                <option value="clinic_assistant">Clinic assistant</option>
+                <option value="admin">Admin / practice manager</option>
+              </select>
+              {addStaffForm.role==='clinic_assistant'&&<label style={{display:'flex',alignItems:'center',gap:'6px',fontSize:'11px',color:C.textSub,marginBottom:'6px',cursor:'pointer'}}>
+                <input type="checkbox" checked={addStaffForm.isNurse} onChange={e=>setAddStaffForm(s=>({...s,isNurse:e.target.checked}))}/> Is a nurse (needs e-PC)
+              </label>}
+              <input value={addStaffForm.department} onChange={e=>setAddStaffForm(s=>({...s,department:e.target.value}))} placeholder="Department" style={{width:'100%',padding:'8px',fontSize:'12px',marginBottom:'6px',boxSizing:'border-box'}}/>
+              {addStaffForm.role==='doctor'&&<input type="date" value={addStaffForm.dob} onChange={e=>setAddStaffForm(s=>({...s,dob:e.target.value}))} style={{width:'100%',padding:'8px',fontSize:'12px',marginBottom:'6px',boxSizing:'border-box'}}/>}
+              {(addStaffForm.role==='doctor'||addStaffForm.isNurse)&&<>
+                <input value={addStaffForm.epcLink} onChange={e=>setAddStaffForm(s=>({...s,epcLink:e.target.value}))} placeholder="e-PC link (https://...)" style={{width:'100%',padding:'8px',fontSize:'12px',marginBottom:'6px',boxSizing:'border-box'}}/>
+                <input value={addStaffForm.hkid} onChange={e=>setAddStaffForm(s=>({...s,hkid:e.target.value}))} placeholder="HKID" style={{width:'100%',padding:'8px',fontSize:'12px',marginBottom:'6px',boxSizing:'border-box'}}/>
+              </>}
+              {addStaffError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{addStaffError}</div>}
+              {addStaffResult&&<div style={{fontSize:'11px',color:C.green,marginBottom:'6px',lineHeight:1.5}}>{addStaffResult.name} onboarded. Temp password - ClinicOps: <b>{addStaffResult.tempPassword}</b>{addStaffResult.scanTempPassword?<> · medical-scan: <b>{addStaffResult.scanTempPassword}</b></>:null}. Also emailed where possible.</div>}
+              <button onClick={()=>handleAdminAddStaff(c.id)} disabled={addingStaff} style={{width:'100%',padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{addingStaff?'Adding…':'Add staff member'}</button>
+            </div>}
             {expandedStaffId===c.id&&<div style={{marginTop:'8px'}}>
               {loadingStaffId===c.id&&<div style={{fontSize:'12px',color:C.textMuted,padding:'6px 0'}}>Loading…</div>}
               {staffByClinic[c.id]&&staffByClinic[c.id].length===0&&<div style={{fontSize:'12px',color:C.textMuted,padding:'6px 0'}}>No active staff on file.</div>}
