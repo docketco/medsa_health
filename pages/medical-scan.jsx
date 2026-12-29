@@ -170,9 +170,12 @@ export default function MedicalScanPage() {
 
   const [mustChangePassword, setMustChangePassword] = useState(false)
   const [forcedNewPassword, setForcedNewPassword] = useState('')
+  const [forcedConfirmPassword, setForcedConfirmPassword] = useState('')
   const [forcingPasswordChange, setForcingPasswordChange] = useState(false)
   const [forcePasswordError, setForcePasswordError] = useState(null)
+  const forcedPasswordsMismatch = forcedConfirmPassword.length > 0 && forcedNewPassword !== forcedConfirmPassword
   async function handleForcePasswordChange() {
+    if (!forcedNewPassword || forcedNewPassword !== forcedConfirmPassword) return
     setForcingPasswordChange(true); setForcePasswordError(null)
     // Real bug found live-testing: set_staff_password only ever writes
     // when pin_hash is still null (a one-time-onboarding guard) - it
@@ -186,7 +189,7 @@ export default function MedicalScanPage() {
     })
     const data = await res.json()
     if (data.status !== 'OK') { setForcingPasswordChange(false); setForcePasswordError(data.message || 'Could not set your new password - try a stronger one.'); return }
-    setForcingPasswordChange(false); setForcedNewPassword(''); setMustChangePassword(false); setCheckingPin(true)
+    setForcingPasswordChange(false); setForcedNewPassword(''); setForcedConfirmPassword(''); setMustChangePassword(false); setCheckingPin(true)
     await finishLogin()
   }
 
@@ -250,9 +253,11 @@ export default function MedicalScanPage() {
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Choose your own password</div>
                 <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>This account is still using its one-time temporary password - set a real one to continue.</div>
-                <input type="password" value={forcedNewPassword} onChange={e => { setForcedNewPassword(e.target.value); setForcePasswordError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !forcingPasswordChange && forcedNewPassword) handleForcePasswordChange() }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input type="password" value={forcedNewPassword} onChange={e => { setForcedNewPassword(e.target.value); setForcePasswordError(null) }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input type="password" value={forcedConfirmPassword} onChange={e => { setForcedConfirmPassword(e.target.value); setForcePasswordError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !forcingPasswordChange && forcedNewPassword && !forcedPasswordsMismatch && forcedConfirmPassword) handleForcePasswordChange() }} placeholder="Confirm password" style={{ width: '100%', border: `0.5px solid ${forcedPasswordsMismatch ? C.red : C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: forcedPasswordsMismatch ? '4px' : '8px' }} />
+                {forcedPasswordsMismatch && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>Passwords don't match.</div>}
                 {forcePasswordError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{forcePasswordError}</div>}
-                <button onClick={handleForcePasswordChange} disabled={forcingPasswordChange || !forcedNewPassword} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{forcingPasswordChange ? 'Saving…' : 'Set password & continue'}</button>
+                <button onClick={handleForcePasswordChange} disabled={forcingPasswordChange || !forcedNewPassword || !forcedConfirmPassword || forcedPasswordsMismatch} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{forcingPasswordChange ? 'Saving…' : 'Set password & continue'}</button>
               </>
             ) : (
               <>
@@ -283,9 +288,11 @@ export default function MedicalScanPage() {
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Choose your own password</div>
                 <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>This account is still using its one-time temporary password - set a real one to continue.</div>
-                <input type="password" value={forcedNewPassword} onChange={e => { setForcedNewPassword(e.target.value); setForcePasswordError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !forcingPasswordChange && forcedNewPassword) handleForcePasswordChange() }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input type="password" value={forcedNewPassword} onChange={e => { setForcedNewPassword(e.target.value); setForcePasswordError(null) }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input type="password" value={forcedConfirmPassword} onChange={e => { setForcedConfirmPassword(e.target.value); setForcePasswordError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !forcingPasswordChange && forcedNewPassword && !forcedPasswordsMismatch && forcedConfirmPassword) handleForcePasswordChange() }} placeholder="Confirm password" style={{ width: '100%', border: `0.5px solid ${forcedPasswordsMismatch ? C.red : C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: forcedPasswordsMismatch ? '4px' : '8px' }} />
+                {forcedPasswordsMismatch && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>Passwords don't match.</div>}
                 {forcePasswordError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{forcePasswordError}</div>}
-                <button onClick={handleForcePasswordChange} disabled={forcingPasswordChange || !forcedNewPassword} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{forcingPasswordChange ? 'Saving…' : 'Set password & continue'}</button>
+                <button onClick={handleForcePasswordChange} disabled={forcingPasswordChange || !forcedNewPassword || !forcedConfirmPassword || forcedPasswordsMismatch} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{forcingPasswordChange ? 'Saving…' : 'Set password & continue'}</button>
               </>
             ) : (
               <>

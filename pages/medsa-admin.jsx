@@ -1698,9 +1698,16 @@ function ScanDomainsTab() {
   }
 
   async function handleAdd() {
-    const domain = form.domain.trim().toLowerCase().replace(/^@/,'')
-    if (!domain || !form.institutionName.trim() || !form.verifiedBy.trim()) {
-      setError('Domain, institution name, and who verified the contract are all required.')
+    // Per your call on the self-serve side: domain was never actually
+    // load-bearing for access (that's per-named-staff via institution_accounts
+    // + staff_credentials, not domain-matching) - the only two rows that
+    // still rely on it are the pre-seeded fd.gov.hk/ha.org.hk (Thread X's
+    // old email-domain-OTP path). Requiring it here too for every brand-new
+    // manual addition made the same false promise the self-serve form did,
+    // so it's optional here now too.
+    const domain = form.domain.trim().toLowerCase().replace(/^@/,'') || null
+    if (!form.institutionName.trim() || !form.verifiedBy.trim()) {
+      setError('Institution name and who verified the contract are both required.')
       return
     }
     setSaving(true)
@@ -1732,7 +1739,7 @@ function ScanDomainsTab() {
       </div>
       <div style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'14px',marginBottom:'20px'}}>
         <div style={{fontSize:'13px',fontWeight:600,marginBottom:'10px'}}>Add a contracted domain</div>
-        <input value={form.domain} onChange={e=>setForm({...form,domain:e.target.value})} placeholder="institution.org.hk" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
+        <input value={form.domain} onChange={e=>setForm({...form,domain:e.target.value})} placeholder="institution.org.hk (optional - doesn't gate access, just a reference)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
         <input value={form.institutionName} onChange={e=>setForm({...form,institutionName:e.target.value})} placeholder="Institution name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
         <input value={form.verifiedBy} onChange={e=>setForm({...form,verifiedBy:e.target.value})} placeholder="Your name (who verified the signed contract)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
         <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Contract expiry (optional)</div>
