@@ -10,11 +10,18 @@ const STORAGE_KEY = 'medsa_medical_scan_professional_session'
 // (today's /emergency, no login, anyone who scans it) is going away - a
 // layperson "can't do shit about the situation, and would risk data leak."
 // QR access to a patient's safety data should only ever work for verified
-// medical personnel, which is what this is. Two ways in:
+// medical personnel, which is what this is. One combined sign-in, per your
+// call - picking a track first ("I'm a doctor/nurse" vs "I'm institution
+// staff") before even seeing a name list was friction nobody needs; both
+// populations already live in the same staff_credentials table, so
+// loadStaffList() below queries both at once and tags each row with which
+// kind it is, invisibly to whoever's signing in:
 // - Doctor/nurse: the SAME real identity already built for ClinicOps staff
 //   (staff_credentials, real e-PC on file, hashed-password login via the
 //   verify_staff_password RPC) - no second account to create, no new
 //   verification mechanism, since one credentialed real one already exists.
+//   A ClinicOps doctor/nurse's existing ClinicOps login (same medsa_id,
+//   same password) is all they need here too - nothing separate to set up.
 // - Contracted institution staff (EMT/ambulance, hospital emergency staff,
 //   or any institution that's signed a direct Medsa scan-access contract -
 //   for hospitals and others who can't/won't run ClinicOps): no public
@@ -37,7 +44,7 @@ const STORAGE_KEY = 'medsa_medical_scan_professional_session'
 // card, which strips both). /emergency itself is not yet retired - this is
 // the replacement to build out first, per your call, before that happens.
 //
-// Both tracks stay signed in across visits/reloads (a real session token
+// Both kinds stay signed in across visits/reloads (a real session token
 // in localStorage, 30 days), per your call - re-entering a PIN every
 // single scan isn't realistic for someone using this throughout a shift.
 // Single device at a time, same real mechanism ClinicOps's own StaffLogin
@@ -47,7 +54,6 @@ const STORAGE_KEY = 'medsa_medical_scan_professional_session'
 const EPC_ROLES = ['doctor']
 
 export default function MedicalScanPage() {
-  const [method, setMethod] = useState(null) // null | 'professional' | 'responder'
   const [token, setToken] = useState(null)
   const [verifiedLabel, setVerifiedLabel] = useState(null)
   const [sessionKind, setSessionKind] = useState(null) // 'professional' | 'institution_staff'
@@ -71,16 +77,15 @@ export default function MedicalScanPage() {
 
   function signOutLocally(message) {
     try { localStorage.removeItem(STORAGE_KEY) } catch {}
-    setToken(null); setVerifiedLabel(null); setSessionKind(null); setMedsaId(null); setMethod(null)
+    setToken(null); setVerifiedLabel(null); setSessionKind(null); setMedsaId(null)
     if (message) setKickedOutMessage(message)
   }
 
-  // Shared by both the doctor/nurse and institution-staff "Back" buttons -
-  // selectedStaff/pin/mustChangePassword are shared state between the two
-  // tracks, so going back has to clear them, or re-entering the other
-  // track would skip straight to the wrong person's PIN screen.
-  function handleBackToMethodPicker() {
-    setMethod(null); setLoginTrack(null); setSelectedStaff(null); setPin(''); setPinError(null)
+  // Going back to the name list from a selected name's PIN screen -
+  // selectedStaff/pin/mustChangePassword need clearing, or picking a
+  // different name would skip straight to the wrong person's PIN screen.
+  function handleBackToStaffList() {
+    setSelectedStaff(null); setPin(''); setPinError(null)
     setMustChangePassword(false); setForcedNewPassword(''); setForcePasswordError(null)
   }
 
@@ -108,38 +113,32 @@ export default function MedicalScanPage() {
     return () => clearInterval(interval)
   }, [sessionKind, medsaId, token])
 
-  // ── Professional (doctor/nurse) login, and institution-staff login ─────
-  // Both tracks share one name-picker + PIN UI shape and the same forced-
-  // change-on-first-login step - only the eligibility rule and which
-  // session-start route gets called differ, tracked by loginTrack.
-  const [loginTrack, setLoginTrack] = useState(null) // 'professional' | 'institution_staff'
+  // ── One combined sign-in for everyone who can use this scanner ─────────
+  // Per your call - a doctor/nurse and a contracted institution's own
+  // staff are both just "credentialed medical personnel" from the
+  // person signing in's point of view; there's no reason to make them
+  // pick a track first. Both populations already live in the same
+  // staff_credentials table, so one query brings back everyone eligible
+  // either way (epc_link-backed doctor/nurse, OR institution_source:
+  // 'contracted_institution'), each tagged with which kind it is - that
+  // tag, not a user-picked track, is what decides which session-start
+  // route finishLogin() calls below.
   const [staffList, setStaffList] = useState(null)
-  const [institutionStaffList, setInstitutionStaffList] = useState(null)
   const [selectedStaff, setSelectedStaff] = useState(null)
   const [pin, setPin] = useState('')
   const [pinError, setPinError] = useState(null)
   const [checkingPin, setCheckingPin] = useState(false)
 
   async function loadStaffList() {
-    setLoginTrack('professional')
     const { data } = await supabase.from('staff_credentials')
-      .select('medsa_id, full_name, role, is_nurse, epc_link, status')
-      .eq('status', 'active').not('epc_link', 'is', null)
-    setStaffList((data || []).filter(s => EPC_ROLES.includes(s.role) || s.is_nurse))
+      .select('medsa_id, full_name, role, is_nurse, epc_link, status, institution_source')
+      .eq('status', 'active')
+    const combined = (data || [])
+      .filter(s => ((EPC_ROLES.includes(s.role) || s.is_nurse) && s.epc_link) || s.institution_source === 'contracted_institution')
+      .map(s => ({ ...s, _kind: s.institution_source === 'contracted_institution' ? 'institution_staff' : 'professional' }))
+    setStaffList(combined)
   }
-
-  // Per your call - institutional staff (EMT/ambulance, hospital staff
-  // without an e-PC) are now named profiles onboarded by their own
-  // institution's self-serve CSV import (see pages/institution-portal.jsx),
-  // not an anonymous per-incident email OTP. No epc_link requirement here
-  // on purpose - the institution's signed contract vouches for them.
-  async function loadInstitutionStaffList() {
-    setLoginTrack('institution_staff')
-    const { data } = await supabase.from('staff_credentials')
-      .select('medsa_id, full_name, role, status')
-      .eq('institution_source', 'contracted_institution').eq('status', 'active')
-    setInstitutionStaffList(data || [])
-  }
+  useEffect(() => { if (!restoring && !token) loadStaffList() }, [restoring, token])
 
   async function handlePinConfirm() {
     if (!selectedStaff || !pin) return
@@ -156,7 +155,7 @@ export default function MedicalScanPage() {
   }
 
   async function finishLogin() {
-    const isInstitution = loginTrack === 'institution_staff'
+    const isInstitution = selectedStaff._kind === 'institution_staff'
     const res = await fetch(isInstitution ? '/api/medical_scan/start_institution_staff_session' : '/api/medical_scan/start_professional_session', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ medsaId: selectedStaff.medsa_id }),
     })
@@ -222,65 +221,17 @@ export default function MedicalScanPage() {
 
         {restoring && <div style={{ textAlign: 'center', fontSize: '12px', color: C.textMuted }}>Loading…</div>}
 
-        {!restoring && !token && !method && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div onClick={() => { setMethod('professional'); loadStaffList() }} style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px', cursor: 'pointer' }}>
-              <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '4px' }}>I'm a doctor or nurse</div>
-              <div style={{ fontSize: '12px', color: C.textSub }}>Sign in with your existing Medsa staff credentials (real e-PC on file)</div>
-            </div>
-            <div onClick={() => { setMethod('responder'); loadInstitutionStaffList() }} style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px', cursor: 'pointer' }}>
-              <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '4px' }}>I'm staff at a contracted institution</div>
-              <div style={{ fontSize: '12px', color: C.textSub }}>Ambulance/hospital emergency staff, or staff at any institution that's signed a Medsa scan-access contract - sign in with the login your institution's own admin set up for you</div>
-            </div>
-          </div>
-        )}
-
-        {!token && method === 'professional' && (
+        {!token && (
           <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
-            <div onClick={handleBackToMethodPicker} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← Back</div>
+            {selectedStaff && <div onClick={handleBackToStaffList} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← Back</div>}
             {!selectedStaff ? (
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Find your name</div>
                 {staffList === null && <div style={{ fontSize: '12px', color: C.textMuted }}>Loading…</div>}
-                {staffList && staffList.length === 0 && <div style={{ fontSize: '12px', color: C.textMuted }}>No credentialed doctors/nurses found - make sure a real e-PC is on file.</div>}
+                {staffList && staffList.length === 0 && <div style={{ fontSize: '12px', color: C.textMuted }}>No credentialed personnel found yet - a doctor/nurse needs a real e-PC on file, or ask whoever manages your institution's Medsa login to import you.</div>}
                 {staffList && staffList.map(s => (
                   <div key={s.medsa_id} onClick={() => setSelectedStaff(s)} style={{ padding: '10px 0', borderBottom: `0.5px solid ${C.border}`, cursor: 'pointer', fontSize: '13px' }}>
-                    {s.full_name} <span style={{ color: C.textMuted, fontSize: '11px' }}>({s.role === 'doctor' ? 'Doctor' : 'Nurse'})</span>
-                  </div>
-                ))}
-              </>
-            ) : mustChangePassword ? (
-              <>
-                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Choose your own password</div>
-                <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>This account is still using its one-time temporary password - set a real one to continue.</div>
-                <input type="password" value={forcedNewPassword} onChange={e => { setForcedNewPassword(e.target.value); setForcePasswordError(null) }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
-                <input type="password" value={forcedConfirmPassword} onChange={e => { setForcedConfirmPassword(e.target.value); setForcePasswordError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !forcingPasswordChange && forcedNewPassword && !forcedPasswordsMismatch && forcedConfirmPassword) handleForcePasswordChange() }} placeholder="Confirm password" style={{ width: '100%', border: `0.5px solid ${forcedPasswordsMismatch ? C.red : C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: forcedPasswordsMismatch ? '4px' : '8px' }} />
-                {forcedPasswordsMismatch && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>Passwords don't match.</div>}
-                {forcePasswordError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{forcePasswordError}</div>}
-                <button onClick={handleForcePasswordChange} disabled={forcingPasswordChange || !forcedNewPassword || !forcedConfirmPassword || forcedPasswordsMismatch} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{forcingPasswordChange ? 'Saving…' : 'Set password & continue'}</button>
-              </>
-            ) : (
-              <>
-                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>{selectedStaff.full_name} - enter your PIN</div>
-                <input type="password" value={pin} onChange={e => { setPin(e.target.value); setPinError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !checkingPin && pin) handlePinConfirm() }} placeholder="PIN" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
-                {pinError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{pinError}</div>}
-                <button onClick={handlePinConfirm} disabled={checkingPin || !pin} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{checkingPin ? 'Checking…' : 'Sign in'}</button>
-              </>
-            )}
-          </div>
-        )}
-
-        {!token && method === 'responder' && (
-          <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
-            <div onClick={handleBackToMethodPicker} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← Back</div>
-            {!selectedStaff ? (
-              <>
-                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Find your name</div>
-                {institutionStaffList === null && <div style={{ fontSize: '12px', color: C.textMuted }}>Loading…</div>}
-                {institutionStaffList && institutionStaffList.length === 0 && <div style={{ fontSize: '12px', color: C.textMuted }}>No institutional staff found yet - ask whoever manages your institution's Medsa login to import you first.</div>}
-                {institutionStaffList && institutionStaffList.map(s => (
-                  <div key={s.medsa_id} onClick={() => setSelectedStaff(s)} style={{ padding: '10px 0', borderBottom: `0.5px solid ${C.border}`, cursor: 'pointer', fontSize: '13px' }}>
-                    {s.full_name} <span style={{ color: C.textMuted, fontSize: '11px' }}>({s.role})</span>
+                    {s.full_name} <span style={{ color: C.textMuted, fontSize: '11px' }}>({s._kind === 'professional' ? (s.role === 'doctor' ? 'Doctor' : 'Nurse') : s.role})</span>
                   </div>
                 ))}
               </>
@@ -309,7 +260,7 @@ export default function MedicalScanPage() {
           <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
               <div style={{ fontSize: '12px', color: C.green || '#1f8a5f', fontWeight: 600 }}>✓ Verified as {verifiedLabel}</div>
-              {sessionKind === 'professional' && <span onClick={handleSignOut} style={{ fontSize: '11px', color: C.textMuted, cursor: 'pointer', textDecoration: 'underline' }}>Sign out</span>}
+              <span onClick={handleSignOut} style={{ fontSize: '11px', color: C.textMuted, cursor: 'pointer', textDecoration: 'underline' }}>Sign out</span>
             </div>
             {!scanning
               ? <button onClick={() => setScanning(true)} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>Scan patient's QR code</button>
