@@ -32,6 +32,7 @@ const ICON_PATHS = {
   growth: <><path d="M3.5 19.5 9 13l4 3 7.5-8.5"/><path d="M15.5 7h5v5"/></>,
   pulse: <path d="M3.5 12.5h4l2-6 4 11 2-5h5"/>,
   search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.3-4.3"/></>,
+  bell: <><path d="M6 10.5a6 6 0 0 1 12 0c0 4 1.5 5.5 2 6.5H4c.5-1 2-2.5 2-6.5Z"/><path d="M9.5 19.5a2.5 2.5 0 0 0 5 0"/></>,
 }
 export default function Icon({ name, size=20, style }) {
   const body = ICON_PATHS[name]

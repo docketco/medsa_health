@@ -1603,6 +1603,46 @@ function ScanDomainsTab() {
   const [creatingLogin, setCreatingLogin] = useState(false)
   const [createLoginError, setCreateLoginError] = useState(null)
 
+  // Self-serve request review (pages/institution-signup.jsx) - per your
+  // call, a matching domain on a self-filed request is never enough by
+  // itself to grant anything. Approving here is the one real gate: it
+  // both records who at Medsa actually checked the contract AND, in the
+  // same action, creates the one login (same create_institution_account
+  // RPC the manual "Create institution login" button below already
+  // uses) - there's no path from "request submitted" to "login exists"
+  // that skips a human here confirming it.
+  const [approvingId, setApprovingId] = useState(null)
+  const [approveVerifiedBy, setApproveVerifiedBy] = useState('')
+  const [approving, setApproving] = useState(false)
+  const [approveError, setApproveError] = useState(null)
+  const [approveResult, setApproveResult] = useState(null)
+  async function handleApproveRequest(d) {
+    if (!approveVerifiedBy.trim()) { setApproveError('Your name (confirming you checked the signed contract) is required.'); return }
+    setApproving(true); setApproveError(null)
+    const { error: updErr } = await supabase.from('contracted_scan_domains').update({
+      request_status: 'approved', active: true,
+      contract_verified_by: approveVerifiedBy.trim(), contract_verified_at: new Date().toISOString(),
+    }).eq('id', d.id)
+    if (updErr) { setApproving(false); setApproveError(updErr.message); return }
+    const tempPassword = generateTempPassword()
+    const { error: rpcErr } = await supabase.rpc('create_institution_account', {
+      p_contracted_scan_domain_id: d.id, p_login_identifier: d.requested_by_email, p_password: tempPassword,
+    })
+    if (rpcErr) { setApproving(false); setApproveError(rpcErr.message?.includes('duplicate') ? 'A login already exists for this email.' : rpcErr.message); load(); return }
+    const emailRes = await fetch('/api/institution/send_login_email', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ email: d.requested_by_email, institutionName: d.institution_name, loginIdentifier: d.requested_by_email, tempPassword }),
+    }).then(r=>r.json()).catch(()=>({status:'NOT_SENT'}))
+    setApproving(false)
+    setApproveResult({ domainId: d.id, loginIdentifier: d.requested_by_email, tempPassword, emailSent: emailRes.status==='SENT' })
+    setApprovingId(null); setApproveVerifiedBy('')
+    load()
+  }
+  async function handleRejectRequest(d) {
+    await supabase.from('contracted_scan_domains').update({ request_status: 'rejected', active: false }).eq('id', d.id)
+    load()
+  }
+
   async function load() {
     setLoading(true)
     const [{ data: d }, { data: a }] = await Promise.all([
@@ -1683,8 +1723,38 @@ function ScanDomainsTab() {
         <button onClick={handleAdd} disabled={saving} style={{width:'100%',padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontWeight:600,fontSize:'13px',cursor:'pointer'}}>{saving?'Adding…':'Add domain'}</button>
       </div>
 
+      {!loading&&domains.filter(d=>d.request_status==='pending').length>0&&<>
+        <div style={{fontSize:'13px',fontWeight:700,marginBottom:'10px'}}>Pending self-serve requests ({domains.filter(d=>d.request_status==='pending').length})</div>
+        {domains.filter(d=>d.request_status==='pending').map(d=>(
+          <div key={d.id} style={{background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'10px',padding:'12px 14px',marginBottom:'8px'}}>
+            <div style={{fontSize:'13px',fontWeight:600}}>{d.institution_name} <span style={{fontWeight:400,color:C.textSub}}>@{d.domain}</span></div>
+            <div style={{fontSize:'12px',color:C.textSub,marginTop:'4px'}}>{d.requested_by_name} · {d.requested_by_email}{d.requested_phone?` · ${d.requested_phone}`:''}</div>
+            {d.requested_note&&<div style={{fontSize:'11px',color:C.textMuted,marginTop:'4px',fontStyle:'italic'}}>"{d.requested_note}"</div>}
+            {approveResult?.domainId===d.id ? (
+              <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.amber}`,paddingTop:'10px',fontSize:'12px',color:C.green}}>
+                Approved. Login: <b>{approveResult.loginIdentifier}</b> · Temp password: <b>{approveResult.tempPassword}</b> - write these down, shown once. {approveResult.emailSent?'Also emailed to them.':"Email wasn't sent (no email provider configured) - relay this to them directly."}
+              </div>
+            ) : approvingId===d.id ? (
+              <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.amber}`,paddingTop:'10px'}}>
+                <input value={approveVerifiedBy} onChange={e=>setApproveVerifiedBy(e.target.value)} placeholder="Your name (confirming you checked the signed contract)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px'}}/>
+                {approveError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{approveError}</div>}
+                <div style={{display:'flex',gap:'8px'}}>
+                  <button onClick={()=>handleApproveRequest(d)} disabled={approving} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{approving?'Approving…':'Confirm approval'}</button>
+                  <button onClick={()=>{setApprovingId(null);setApproveError(null)}} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <div style={{display:'flex',gap:'8px',marginTop:'10px'}}>
+                <button onClick={()=>{setApprovingId(d.id);setApproveVerifiedBy('');setApproveError(null);setApproveResult(null)}} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve</button>
+                <button onClick={()=>handleRejectRequest(d)} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.red}`,color:C.red,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Reject</button>
+              </div>
+            )}
+          </div>
+        ))}
+      </>}
+
       {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
-      {!loading&&domains.map(d=>{
+      {!loading&&domains.filter(d=>d.request_status!=='pending'&&d.request_status!=='rejected').map(d=>{
         const expiresIn = daysUntil(d.contract_expiry_date)
         const expired = expiresIn !== null && expiresIn < 0
         return (

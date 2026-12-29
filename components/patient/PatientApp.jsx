@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useContext, createContext, isValidElement, cloneElement, Children } from 'react'
+import { createPortal } from 'react-dom'
 import Head from 'next/head'
 import { supabase } from '../../lib/supabase'
 import { STAFF_CREDENTIALS_SAFE_COLUMNS } from '../../lib/staffCredentialsColumns'
@@ -541,7 +542,7 @@ function AlertBubble({ alert, isEn, onDismiss }) {
   )
 }
 
-function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenShare, onOpenSignUp, emergencyConsented, patient={}, appointments=[], claims=[], onRefreshData, themeAccent=C.green, themeAccentMid=C.greenMid, themeAccentLight=C.greenLight, themeAccentXLight=C.greenXLight, bumpActive=false, onPatientUpdated, onSwitchToPatient, onNotificationCountChange, scrollToMessagesTrigger }) {
+function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenShare, onOpenSignUp, emergencyConsented, patient={}, appointments=[], claims=[], onRefreshData, themeAccent=C.green, themeAccentMid=C.greenMid, themeAccentLight=C.greenLight, themeAccentXLight=C.greenXLight, bumpActive=false, onPatientUpdated, onSwitchToPatient, onNotificationCountChange, notifOpen, onNotifOpenChange }) {
   // Live queue position - reads from the real `clinic_queue` table that
   // ClinicOpsApp writes to on check-in, so this updates the moment front
   // desk checks the patient in, and clears once their status is no longer
@@ -863,7 +864,6 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
     ...doctorThreadsLatestFirst.map(m=>({ kind:'doctor', key:`doctor:${m.id}`, createdAt:m.created_at, unread:!m.read_by_patient, data:m })),
     ...inquiryThreadsUnread.map(t=>({ kind:'inquiry', key:`inquiry:${t.inquiryId}`, createdAt:t.createdAt, unread:true, data:t })),
   ].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))
-  const messagesSectionRef = useRef(null)
   // Excludes urgent unread doctor messages - those already get their own
   // red banner above, so this count never double-announces the same thing.
   const totalUnreadMessages = doctorThreadsLatestFirst.filter(m=>!m.read_by_patient && !m.urgent).length + inquiryUnreadTotal
@@ -1083,13 +1083,6 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
     onNotificationCountChange?.(activeAlerts.length + urgentMessages.length + totalUnreadMessages)
   }, [activeAlerts.length, urgentMessages.length, totalUnreadMessages])
 
-  // Lets the bell icon (in the app shell, outside this screen) jump
-  // straight to the Message board below, since that's where every
-  // alert and message this count represents actually lives.
-  useEffect(() => {
-    if (scrollToMessagesTrigger) messagesSectionRef.current?.scrollIntoView({ behavior:'smooth', block:'start' })
-  }, [scrollToMessagesTrigger])
-
   return (
     <PullToRefresh onRefresh={refreshHomeData}>
     {/* Per your call: the newest alert now also pops up here, at the
@@ -1129,6 +1122,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
 
       <div style={{padding:'0 16px'}}>
         <AdultTransferBanner isEn={isEn} patient={patient} onPatientUpdated={onPatientUpdated} onSwitchToPatient={onSwitchToPatient}/>
+        <HkidReminderBanner isEn={isEn} patient={patient} onNav={onNav}/>
       </div>
 
       {/* ── Weekly pregnancy size-comparison card - real request: this
@@ -1173,7 +1167,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
           scrolls straight to the full list below rather than duplicating
           it up here. ── */}
       {totalUnreadMessages>0&&(
-        <div onClick={()=>messagesSectionRef.current?.scrollIntoView({behavior:'smooth',block:'start'})} style={{margin:'14px 16px 0',background:themeAccent,borderRadius:'14px',padding:'14px 16px',display:'flex',alignItems:'center',gap:'12px',cursor:'pointer',boxShadow:'0 2px 10px rgba(0,0,0,0.12)'}}>
+        <div onClick={()=>onNotifOpenChange?.(true)} style={{margin:'14px 16px 0',background:themeAccent,borderRadius:'14px',padding:'14px 16px',display:'flex',alignItems:'center',gap:'12px',cursor:'pointer',boxShadow:'0 2px 10px rgba(0,0,0,0.12)'}}>
           {/* Real gap found live-testing: the envelope glyph had no color
               set at all, so it rendered in the browser's default text
               color (near-black) against a solid-color banner where every
@@ -1240,7 +1234,7 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
 
       {/* ── Emergency card reminder banner (shown until consented) ── */}
       {!emergencyConsented&&(
-        <div onClick={onOpenEmergencySetup} style={{margin:'14px 16px 0',background:`linear-gradient(135deg,${C.amber} 0%,#c87000 100%)`,borderRadius:'14px',padding:'14px 16px',cursor:'pointer',display:'flex',alignItems:'center',gap:'12px'}}>
+        <div onClick={onOpenEmergencySetup} style={{margin:'14px 16px 0',background:'linear-gradient(135deg,#D9534F 0%,#B5677A 100%)',borderRadius:'14px',padding:'14px 16px',cursor:'pointer',display:'flex',alignItems:'center',gap:'12px'}}>
           <div style={{width:36,height:36,background:'rgba(255,255,255,0.2)',borderRadius:'10px',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'18px',flexShrink:0}}>🛡️</div>
           <div style={{flex:1}}>
             <div style={{fontSize:'13px',fontWeight:700,color:'#fff'}}>{isEn?'Set up your emergency card':'設置緊急健康卡'}</div>
@@ -1391,48 +1385,11 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
           </div>
         ))}
       </div>
-      <SecLabel>{isEn?'Message board':'訊息板'}</SecLabel>
-      <Card>
-        <div style={{background:themeAccentXLight,padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,fontSize:'13px',fontWeight:500,color:themeAccent}}>◈ {isEn?'Alerts & updates':'警報與更新'}</div>
-        {activeAlerts.map((m,i)=>(
-          <div key={m.key||i} style={{padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,display:'flex',gap:'10px',alignItems:'flex-start'}}>
-            <div style={{width:8,height:8,borderRadius:'50%',background:m.dot,marginTop:'5px',flexShrink:0}}/>
-            <div style={{flex:1}}><div style={{fontSize:'12px',fontWeight:500}}>{m.title}</div><div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{m.body}</div></div>
-            <span onClick={()=>dismissAlert(m.key)} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0}} title={isEn?'Dismiss':'關閉'}>✕</span>
-          </div>
-        ))}
-        <div ref={messagesSectionRef} style={{padding:'10px 14px',borderBottom:`0.5px solid ${C.border}`,fontSize:'13px',fontWeight:500,color:themeAccent}}>◉ {isEn?'Messages':'訊息'}</div>
-        {messagesLoading&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Loading…':'載入中…'}</div>}
-        {!messagesLoading&&combinedMessages.length===0&&<div style={{padding:'14px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'No messages yet.':'暫無訊息。'}</div>}
-        {/* One merged, time-sorted list now, per your call - a doctor's
-            message and a reply on an insurance inquiry (PatientInquiryThread,
-            same shared inquiry_messages table) are both just a message,
-            not two separate categories in their own separately-ordered
-            blocks. Tapping either jumps straight into that conversation. */}
-        {combinedMessages.map((entry,i)=>entry.kind==='doctor'?(
-          <div key={entry.key} onClick={()=>handleOpenDoctorMsg(entry.data)} style={{padding:'10px 14px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer',background:entry.data.urgent&&!entry.data.read_by_patient?C.redLight:'transparent'}}>
-            <div style={{width:8,height:8,borderRadius:'50%',background:entry.data.urgent?C.red:(entry.unread?themeAccent:C.border),marginTop:'5px',flexShrink:0}}/>
-            <div style={{flex:1}}>
-              <div style={{display:'flex',alignItems:'center',gap:'6px'}}>
-                <span style={{fontSize:'12px',fontWeight:entry.unread?700:500}}>{entry.data.doctor_name}</span>
-                {entry.data.urgent&&<span style={{fontSize:'8px',background:C.red,color:'#fff',padding:'1px 6px',borderRadius:'20px',fontWeight:700,textTransform:'uppercase'}}>Urgent</span>}
-              </div>
-              <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.sender_type==='patient'?(isEn?'You: ':'您：')+entry.data.body:(entry.data.subject||entry.data.body)}</div>
-            </div>
-            <span style={{fontSize:'10px',color:C.textMuted,flexShrink:0}}>{new Date(entry.data.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}</span>
-            <span onClick={(e)=>{e.stopPropagation();handleDeleteConversation(entry.data)}} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0,marginLeft:'4px'}} title={isEn?'Delete conversation':'刪除對話'}>✕</span>
-          </div>
-        ):(
-          <div key={entry.key} onClick={()=>onOpenInquiry&&onOpenInquiry(entry.data.inquiryId)} style={{padding:'10px 14px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer'}}>
-            <div style={{width:8,height:8,borderRadius:'50%',background:themeAccent,marginTop:'5px',flexShrink:0}}/>
-            <div style={{flex:1}}>
-              <div style={{fontSize:'12px',fontWeight:700}}>{entry.data.planName||''}{entry.data.companyName?` - ${entry.data.companyName}`:''}</div>
-              <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.preview}</div>
-            </div>
-            <span style={{background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,borderRadius:'10px',minWidth:18,height:18,padding:'0 5px',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>{entry.data.count}</span>
-          </div>
-        ))}
-      </Card>
+      {/* Migrated into the bell icon's own panel (see notifOpen below),
+          per your call - this used to live here as a permanent on-page
+          board you had to scroll down to; the panel now covers it from
+          any screen instead, so it's no longer duplicated in both
+          places. */}
       <div style={{margin:'0 16px 16px',background:C.brownLight,border:`0.5px solid ${C.border}`,borderRadius:'14px',padding:'12px 14px',display:'flex',gap:'10px',alignItems:'center'}}>
         <span style={{color:C.brown}}>◇</span>
         <div>
@@ -1441,7 +1398,84 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
         </div>
       </div>
 
-      {openThread&&(
+      {/* Notifications panel - the bell icon's target. Per your call this
+          replaces the old always-on-page "Message board" Card above: same
+          two sections (undismissed alerts, then the merged doctor/
+          insurance-agent message list), reachable as a floating bubble
+          anchored near the bell, not a full-height sidebar - redesigned
+          per your reference (dropdown-style, blurred backdrop) but in
+          Medsa's own white/themeAccent palette rather than the dark
+          reference theme, which was a layout reference only. */}
+      {/* Portal'd straight to <body> - this screen (HomeScreen) stays
+          mounted but CSS-hidden (display:none) behind whichever other
+          screen is actually showing, so the bell can open this panel's
+          live data from anywhere; without the portal, the panel would
+          render fine but inherit that same display:none and never
+          actually show up while on another screen. */}
+      {notifOpen&&typeof document!=='undefined'&&createPortal(
+        <div style={{position:'fixed',inset:0,zIndex:310}} onClick={()=>onNotifOpenChange?.(false)}>
+          <style>{`@keyframes notifPopIn{from{opacity:0;transform:scale(0.92) translateY(-10px)}to{opacity:1;transform:scale(1) translateY(0)}}@keyframes notifBackdropIn{from{opacity:0}to{opacity:1}}`}</style>
+          <div style={{position:'absolute',inset:0,background:'rgba(255,255,255,0.35)',backdropFilter:'blur(10px)',WebkitBackdropFilter:'blur(10px)',animation:'notifBackdropIn 0.18s ease'}}/>
+          {/* Positioned under the bell, which sits near the right edge of
+              the app's own 440px-max-width centered column - re-centers
+              on a wide (desktop) viewport, pins to the real edge on a
+              phone-width one. */}
+          <div onClick={e=>e.stopPropagation()} style={{position:'absolute',top:'62px',right:'max(16px, calc(50vw - 204px))',width:'min(90vw, 340px)',maxHeight:'min(72vh, 520px)',background:'#fff',borderRadius:'20px',overflow:'hidden',display:'flex',flexDirection:'column',boxShadow:'0 16px 44px rgba(0,0,0,0.2), 0 2px 10px rgba(0,0,0,0.08)',transformOrigin:'top right',animation:'notifPopIn 0.2s cubic-bezier(0.22,1,0.36,1)'}}>
+            <div style={{padding:'14px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',flexShrink:0,background:`linear-gradient(135deg,${themeAccent} 0%,${themeAccentMid} 100%)`}}>
+              <div style={{fontSize:'14px',fontWeight:700,color:'#fff'}}>{isEn?'Notifications':'通知'}</div>
+              <div onClick={()=>onNotifOpenChange?.(false)} style={{width:24,height:24,borderRadius:'50%',background:'rgba(255,255,255,0.22)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',cursor:'pointer',fontSize:'12px'}}>✕</div>
+            </div>
+            <div style={{overflowY:'auto',flex:1,background:'#fff'}}>
+              <div style={{background:themeAccentXLight,padding:'9px 16px',fontSize:'12px',fontWeight:600,color:themeAccent}}>◈ {isEn?'Alerts & updates':'警報與更新'}</div>
+              {activeAlerts.length===0&&<div style={{padding:'16px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Nothing new.':'沒有新內容。'}</div>}
+              {activeAlerts.map((m,i)=>(
+                <div key={m.key||i} style={{padding:'10px 16px',borderBottom:`0.5px solid ${C.border}`,display:'flex',gap:'10px',alignItems:'flex-start'}}>
+                  <div style={{width:8,height:8,borderRadius:'50%',background:m.dot,marginTop:'5px',flexShrink:0}}/>
+                  <div style={{flex:1}}><div style={{fontSize:'12px',fontWeight:500}}>{m.title}</div><div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{m.body}</div></div>
+                  <span onClick={()=>dismissAlert(m.key)} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0}} title={isEn?'Dismiss':'關閉'}>✕</span>
+                </div>
+              ))}
+              <div style={{background:themeAccentXLight,padding:'9px 16px',fontSize:'12px',fontWeight:600,color:themeAccent}}>◉ {isEn?'Messages':'訊息'}</div>
+              {messagesLoading&&<div style={{padding:'16px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'Loading…':'載入中…'}</div>}
+              {!messagesLoading&&combinedMessages.length===0&&<div style={{padding:'16px',textAlign:'center',fontSize:'11px',color:C.textMuted}}>{isEn?'No messages yet.':'暫無訊息。'}</div>}
+              {/* One merged, time-sorted list now, per your call - a doctor's
+                  message and a reply on an insurance inquiry (PatientInquiryThread,
+                  same shared inquiry_messages table) are both just a message,
+                  not two separate categories in their own separately-ordered
+                  blocks. Tapping either jumps straight into that conversation. */}
+              {combinedMessages.map((entry,i)=>entry.kind==='doctor'?(
+                <div key={entry.key} onClick={()=>{handleOpenDoctorMsg(entry.data);onNotifOpenChange?.(false)}} style={{padding:'10px 16px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer',background:entry.data.urgent&&!entry.data.read_by_patient?C.redLight:'transparent'}}>
+                  <div style={{width:8,height:8,borderRadius:'50%',background:entry.data.urgent?C.red:(entry.unread?themeAccent:C.border),marginTop:'5px',flexShrink:0}}/>
+                  <div style={{flex:1}}>
+                    <div style={{display:'flex',alignItems:'center',gap:'6px'}}>
+                      <span style={{fontSize:'12px',fontWeight:entry.unread?700:500}}>{entry.data.doctor_name}</span>
+                      {entry.data.urgent&&<span style={{fontSize:'8px',background:C.red,color:'#fff',padding:'1px 6px',borderRadius:'20px',fontWeight:700,textTransform:'uppercase'}}>Urgent</span>}
+                    </div>
+                    <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.sender_type==='patient'?(isEn?'You: ':'您：')+entry.data.body:(entry.data.subject||entry.data.body)}</div>
+                  </div>
+                  <span style={{fontSize:'10px',color:C.textMuted,flexShrink:0}}>{new Date(entry.data.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}</span>
+                  <span onClick={(e)=>{e.stopPropagation();handleDeleteConversation(entry.data)}} style={{fontSize:'12px',color:C.textMuted,cursor:'pointer',flexShrink:0,marginLeft:'4px'}} title={isEn?'Delete conversation':'刪除對話'}>✕</span>
+                </div>
+              ):(
+                <div key={entry.key} onClick={()=>{onOpenInquiry&&onOpenInquiry(entry.data.inquiryId);onNotifOpenChange?.(false)}} style={{padding:'10px 16px',borderBottom:i<combinedMessages.length-1?`0.5px solid ${C.border}`:'none',display:'flex',gap:'10px',alignItems:'flex-start',cursor:'pointer'}}>
+                  <div style={{width:8,height:8,borderRadius:'50%',background:themeAccent,marginTop:'5px',flexShrink:0}}/>
+                  <div style={{flex:1}}>
+                    <div style={{fontSize:'12px',fontWeight:700}}>{entry.data.planName||''}{entry.data.companyName?` - ${entry.data.companyName}`:''}</div>
+                    <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px',lineHeight:1.4}}>{entry.data.preview}</div>
+                  </div>
+                  <span style={{background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,borderRadius:'10px',minWidth:18,height:18,padding:'0 5px',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>{entry.data.count}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Same portal reasoning as the notifications panel above - a
+          message tapped inside that panel while on another screen opens
+          this, so it needs to escape HomeScreen's hidden subtree too. */}
+      {openThread&&typeof document!=='undefined'&&createPortal(
         <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:300,display:'flex',alignItems:'flex-end',justifyContent:'center'}} onClick={()=>setOpenThread(null)}>
           <div onClick={e=>e.stopPropagation()} style={{background:C.cream,borderRadius:'20px 20px 0 0',width:'100%',maxWidth:440,padding:'20px',maxHeight:'85vh',overflowY:'auto'}}>
             <div onClick={()=>setOpenThread(null)} style={{fontSize:'12px',color:themeAccent,cursor:'pointer',marginBottom:'14px'}}>{isEn?'← Close':'← 關閉'}</div>
@@ -1470,7 +1504,8 @@ function HomeScreen({ onNav, onOpenInquiry, isEn, onOpenEmergencySetup, onOpenSh
               </Card>
             ))}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {showAccessRequestsModal&&(
@@ -1659,10 +1694,36 @@ function guardianEffectivePaidCount(guardian) {
 }
 
 async function exportChildHealthKeepsakePdf(patient) {
-  const [{ data: growthLogs }, { data: teethLogRows }, { data: immunizationRows }] = await Promise.all([
+  // GO GLOBAL (per your call: "make sure it includes everything") - this
+  // used to only pull growth/teeth/HKCIP-checklist, which is all the
+  // original Thread R setup note ever promised, but a profile heading
+  // into a transfer/convert/lock is handing over its WHOLE childhood
+  // record, not just those three. Added: conditions, allergies,
+  // medications (full history, not just active ones), the general
+  // vaccinations table (actual shots a clinic recorded - separate from
+  // kids_immunization_checks, which is only ever a self-ticked HKCIP
+  // schedule checklist), and developmental milestones.
+  // Deliberately NOT included: kids_diaper_logs/feeding_logs/sleep_logs/
+  // symptom_logs/milk_symptom_checks - these are day-to-day operational
+  // logging (a diary of individual diaper changes), not durable health
+  // history; for an actively-logged baby they'd run to hundreds of
+  // entries and bury the things actually worth keeping forever. If you
+  // want a few standout entries from these (e.g. "had chickenpox, logged
+  // via symptom tracker"), that's better served by first promoting them
+  // into Conditions, which this already covers.
+  const [
+    { data: growthLogs }, { data: teethLogRows }, { data: immunizationRows },
+    { data: conditionRows }, { data: allergyRows }, { data: medicationRows },
+    { data: vaccinationRows }, { data: milestoneRows },
+  ] = await Promise.all([
     supabase.from('kids_growth_logs').select('*').eq('patient_id', patient.id).order('recorded_at'),
     supabase.from('kids_teeth_log').select('*').eq('patient_id', patient.id),
     supabase.from('kids_immunization_checks').select('*').eq('patient_id', patient.id),
+    supabase.from('conditions').select('*').eq('patient_id', patient.id).order('diagnosed_year'),
+    supabase.from('allergies').select('*').eq('patient_id', patient.id),
+    supabase.from('medications').select('*').eq('patient_id', patient.id).order('start_date'),
+    supabase.from('vaccinations').select('*').eq('patient_id', patient.id).order('date_given'),
+    supabase.from('kids_milestone_checks').select('*').eq('patient_id', patient.id).order('achieved_at'),
   ])
   const GREEN = [0,98,65]
   const { jsPDF } = await import('jspdf')
@@ -1677,20 +1738,85 @@ async function exportChildHealthKeepsakePdf(patient) {
     dateInstitution: `${growthLogs.length} measurement${growthLogs.length===1?'':'s'}`,
     details: [...growthLogs].reverse().map(g=>[g.recorded_at, [g.weight_kg!=null?`${g.weight_kg}kg`:null, g.height_cm!=null?`${g.height_cm}cm`:null, g.head_circumference_cm!=null?`head ${g.head_circumference_cm}cm`:null].filter(Boolean).join(' · ')]),
   })
-  const firstTooth = teethLogRows?.find(l=>l.erupted_at)
-  const fallenOut = TEETH.map(t=>({t,logged:teethLogRows?.find(l=>l.tooth_key===t.key)})).filter(r=>r.logged?.lost_at)
-  if (firstTooth || fallenOut.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+  {/* Used to only ever mention the single first-erupted tooth plus a
+      list of ones that had since fallen out - any other tooth that was
+      logged as erupted (just not yet lost) was silently dropped. Every
+      tooth with any date on it - erupted, loose, or lost - now gets its
+      own line. */}
+  const teethWithData = TEETH.map(t=>({t,logged:teethLogRows?.find(l=>l.tooth_key===t.key)})).filter(r=>r.logged?.erupted_at||r.logged?.loose_at||r.logged?.lost_at)
+  const teethEvents = teethWithData.flatMap(({t,logged})=>[
+    logged.erupted_at ? [logged.erupted_at, `${t.en} erupted`] : null,
+    logged.loose_at ? [logged.loose_at, `${t.en} went loose`] : null,
+    logged.lost_at ? [logged.lost_at, `${t.en} fell out`] : null,
+  ].filter(Boolean)).sort((a,b)=>a[0]<b[0]?-1:1)
+  if (teethEvents.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
     title: 'Teeth', subtitle, accentColor: GREEN,
-    dateInstitution: firstTooth ? `First tooth: ${TEETH.find(t=>t.key===firstTooth.tooth_key)?.en||firstTooth.tooth_key}, ${firstTooth.erupted_at}` : '',
-    details: fallenOut.map(({t,logged})=>[logged.lost_at, `${t.en} fell out`]),
+    dateInstitution: `${teethWithData.length} ${teethWithData.length===1?'tooth':'teeth'} logged`,
+    details: teethEvents,
   })
   if (immunizationRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
     title: 'Immunisations (HKCIP)', subtitle, accentColor: GREEN,
     dateInstitution: `${immunizationRows.length} dose${immunizationRows.length===1?'':'s'} recorded`,
-    details: HKCIP_SCHEDULE.flatMap(band=>band.doses).filter(d=>immunizationRows.some(c=>c.dose_key===d.key)).map(d=>['✓', `${d.vaccine.en}${d.dose.en?` - ${d.dose.en}`:''}`]),
+    details: HKCIP_SCHEDULE.flatMap(band=>band.doses).filter(d=>immunizationRows.some(c=>c.dose_key===d.key)).map(d=>{
+      const row = immunizationRows.find(c=>c.dose_key===d.key)
+      return [row?.achieved_at||'', `${d.vaccine.en}${d.dose.en?` - ${d.dose.en}`:''}`]
+    }),
+  })
+  if (vaccinationRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Vaccinations (clinic-recorded)', subtitle, accentColor: GREEN,
+    dateInstitution: `${vaccinationRows.length} shot${vaccinationRows.length===1?'':'s'} on file`,
+    details: vaccinationRows.map(v=>[v.date_given, [v.vaccine_name, v.dose_label].filter(Boolean).join(' - ')+(v.institution?` · ${v.institution}`:'')]),
+  })
+  if (conditionRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Conditions', subtitle, accentColor: GREEN,
+    dateInstitution: `${conditionRows.length} condition${conditionRows.length===1?'':'s'} on file`,
+    details: conditionRows.map(c=>[c.diagnosed_year?String(c.diagnosed_year):'', [c.condition_name, c.severity, c.active?'active':'resolved'].filter(Boolean).join(' · ')]),
+  })
+  if (allergyRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Allergies', subtitle, accentColor: GREEN,
+    dateInstitution: `${allergyRows.length} allergy${allergyRows.length===1?'':'ies'} on file`,
+    details: allergyRows.map(a=>['', [a.allergen, a.reaction, a.severity].filter(Boolean).join(' · ')]),
+  })
+  if (medicationRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Medications (full history)', subtitle, accentColor: GREEN,
+    dateInstitution: `${medicationRows.length} medication${medicationRows.length===1?'':'s'} on file`,
+    details: medicationRows.map(m=>[[m.start_date,m.end_date||(m.active?'ongoing':null)].filter(Boolean).join(' – '), [m.medication_name, m.dosage].filter(Boolean).join(' ')]),
+  })
+  if (milestoneRows?.length>0) y = drawPdfRecordCard(doc, y, pageWidth, pageHeight, {
+    title: 'Developmental milestones', subtitle, accentColor: GREEN,
+    dateInstitution: `${milestoneRows.length} milestone${milestoneRows.length===1?'':'s'} reached`,
+    details: milestoneRows.map(m=>[m.achieved_at, MILESTONES.find(ms=>ms.key===m.milestone_key)?.en || m.milestone_key]),
   })
   doc.save(`${patient.full_name||'keepsake'}-childhood-health-record.pdf`)
-  return !!(growthLogs?.length || firstTooth || fallenOut.length || immunizationRows?.length)
+  return !!(growthLogs?.length || teethEvents.length || immunizationRows?.length || vaccinationRows?.length || conditionRows?.length || allergyRows?.length || medicationRows?.length || milestoneRows?.length)
+}
+
+// HK residents first become eligible for their own HKID around age 11
+// (the hkidInput field in KidsGrowthScreen already explains why) - a
+// nudge once a Kids dependent crosses that age, since nothing else in
+// the app ever prompts for it and a guardian has no reason to think to
+// go looking. "Dismiss" only lasts this page load (plain useState, no
+// DB write) - deliberately, since the one thing that should actually
+// make this stop for good is adding the HKID, not clicking it away
+// once.
+function HkidReminderBanner({ isEn, patient, onNav }) {
+  const ageYears = patient.date_of_birth ? (Date.now()-new Date(patient.date_of_birth).getTime())/(1000*60*60*24*365.25) : null
+  const isChildDependent = patient.account_type==='kids' && (patient.dependent_relationship==null||patient.dependent_relationship==='child')
+  const [dismissed,setDismissed]=useState(false)
+  const show = isChildDependent && !patient.hkid && ageYears!=null && ageYears>=11 && !dismissed
+  if (!show) return null
+  return (
+    <div style={{margin:'0 0 16px',padding:'14px',background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',display:'flex',justifyContent:'space-between',alignItems:'center',gap:'10px'}}>
+      <div style={{flex:1}}>
+        <div style={{fontSize:'12.5px',fontWeight:700,marginBottom:'4px'}}>{isEn?`${patient.full_name||'This profile'} can get an HKID now`:`${patient.full_name||'此檔案'}現可申請香港身份證`}</div>
+        <div style={{fontSize:'11px',color:C.textSub,lineHeight:1.5}}>{isEn?"Worth adding once it's issued - speeds up doctor check-ins now, and the account transfer at 18 later.":'申請後建議盡快加入 - 有助現時求診登記，亦方便日後18歲轉移帳戶。'}</div>
+      </div>
+      <div style={{display:'flex',flexDirection:'column',gap:'6px',flexShrink:0}}>
+        <Btn style={{fontSize:'11px',padding:'6px 10px'}} onClick={()=>onNav('kidsgrowth')}>{isEn?'Add HKID':'新增身份證號碼'}</Btn>
+        <span onClick={()=>setDismissed(true)} style={{fontSize:'10.5px',color:C.textMuted,cursor:'pointer',textAlign:'center'}}>{isEn?'Dismiss':'關閉'}</span>
+      </div>
+    </div>
+  )
 }
 
 // Lives on Home (your call - not buried in the Growth tab) for any Kids
@@ -10731,6 +10857,26 @@ function EditProfileScreen({ isEn, patient={}, onSaved, onSignOut, onViewBumpHea
   // history), not the account-level actions (notification prefs, death
   // preference, close-account request) which stay reachable regardless.
   const isReadOnly = !!patient?.pending_deletion_at
+
+  const [uploadingPhoto,setUploadingPhoto]=useState(false)
+  async function handlePhotoUpload(file) {
+    if (!file || !patient?.id || isReadOnly) return
+    setUploadingPhoto(true)
+    const path = `${patient.id}/${Date.now()}-${file.name}`
+    const { error } = await supabase.storage.from('patient-profile-photos').upload(path, file)
+    if (!error) {
+      const { data } = supabase.storage.from('patient-profile-photos').getPublicUrl(path)
+      await supabase.from('patients').update({ photo_url: data.publicUrl }).eq('id', patient.id)
+      onSaved?.()
+    }
+    setUploadingPhoto(false)
+  }
+  async function handleRemovePhoto() {
+    if (isReadOnly) return
+    await supabase.from('patients').update({ photo_url: null }).eq('id', patient.id)
+    onSaved?.()
+  }
+
   // Real gap found live-testing: AdultTransferBanner's "Export keepsake
   // record" is the ONLY way to ever see a childhood growth/teeth/
   // immunisation history again, and it disappears the moment a transfer
@@ -10862,6 +11008,41 @@ function EditProfileScreen({ isEn, patient={}, onSaved, onSignOut, onViewBumpHea
   }
   useEffect(() => { loadMyAllergies() }, [patient.id])
 
+  // Display-tiering, per your call: resolved and mild/non-critical
+  // conditions (the "had flu once" kind) shouldn't dominate this list
+  // next to something active and serious - tucked behind an explicit
+  // expand instead, with a note that they're not gone, just out of the
+  // way (same principle the retention-period idea was going for, without
+  // the irreversible part). Anything active AND moderate/severe/critical
+  // stays visible by default. Deletion is real (actually removes the
+  // row) - conditions have no reported_by/source column the way
+  // allergies do, so unlike allergies this offers Remove on every entry,
+  // not just self-reported ones.
+  const [myConditions,setMyConditions]=useState([])
+  const [loadingConditions,setLoadingConditions]=useState(true)
+  const [conditionSearch,setConditionSearch]=useState('')
+  const [showTuckedConditions,setShowTuckedConditions]=useState(false)
+  async function loadMyConditions() {
+    if (!patient.id) return
+    setLoadingConditions(true)
+    const { data } = await supabase.from('conditions').select('*').eq('patient_id', patient.id).order('diagnosed_year',{ascending:false})
+    setMyConditions(data||[])
+    setLoadingConditions(false)
+  }
+  useEffect(() => { loadMyConditions() }, [patient.id])
+  async function handleRemoveCondition(id) {
+    if (isReadOnly) return
+    await supabase.from('conditions').delete().eq('id', id)
+    loadMyConditions()
+    onSaved?.()
+  }
+  const isTuckedCondition = c => c.active===false || (c.severity==='mild' && !c.is_critical)
+  const conditionSearchMatch = conditionSearch.trim().toLowerCase()
+  const visibleConditions = conditionSearchMatch
+    ? myConditions.filter(c=>(c.condition_name||'').toLowerCase().includes(conditionSearchMatch))
+    : myConditions.filter(c=>!isTuckedCondition(c))
+  const tuckedConditions = myConditions.filter(isTuckedCondition)
+
   async function handleSaveContact() {
     if (isReadOnly) return
     setSavingContact(true)
@@ -10982,6 +11163,19 @@ function EditProfileScreen({ isEn, patient={}, onSaved, onSignOut, onViewBumpHea
 
   return (
     <div style={{background:C.beige,flex:1,padding:'0 16px 24px'}}>
+      <SecLabel>{isEn?'Profile photo':'個人照片'}</SecLabel>
+      <Card style={{padding:'16px',marginBottom:'20px',display:'flex',alignItems:'center',gap:'14px'}}>
+        {patient.photo_url
+          ? <img src={patient.photo_url} alt="" style={{width:56,height:56,borderRadius:'50%',objectFit:'cover',flexShrink:0}}/>
+          : <div style={{width:56,height:56,borderRadius:'50%',background:__theme.accentLight,color:__theme.accent,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'20px',flexShrink:0}}>{(patient.preferred_name||patient.full_name||'?')[0]}</div>}
+        <div style={{flex:1,display:'flex',gap:'8px',flexWrap:'wrap'}}>
+          <label style={{fontSize:'12px',fontWeight:600,color:__theme.accent,border:`0.5px solid ${__theme.accent}`,borderRadius:'8px',padding:'8px 12px',cursor:isReadOnly?'default':'pointer',opacity:isReadOnly||uploadingPhoto?0.5:1}}>
+            {uploadingPhoto?(isEn?'Uploading…':'上傳中…'):patient.photo_url?(isEn?'Change photo':'更改照片'):(isEn?'Add photo':'新增照片')}
+            <input type="file" accept="image/*" disabled={isReadOnly||uploadingPhoto} onChange={e=>e.target.files?.[0]&&handlePhotoUpload(e.target.files[0])} style={{display:'none'}}/>
+          </label>
+          {patient.photo_url&&<Btn disabled={isReadOnly} onClick={handleRemovePhoto} style={{fontSize:'12px',padding:'8px 12px'}}>{isEn?'Remove':'移除'}</Btn>}
+        </div>
+      </Card>
       {hasChildKeepsake&&<>
         <SecLabel>{isEn?'Childhood health record':'兒童健康記錄'}</SecLabel>
         <Card style={{padding:'16px',marginBottom:'20px'}}>
@@ -11059,6 +11253,35 @@ function EditProfileScreen({ isEn, patient={}, onSaved, onSignOut, onViewBumpHea
         <input value={newSeverity} onChange={e=>setNewSeverity(e.target.value)} placeholder={isEn?'Severity (optional, e.g. Severe)':'嚴重程度（選填，例如：嚴重）'} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box'}}/>
         <Btn variant="primary" style={{width:'100%'}} onClick={handleAddAllergy} disabled={savingAllergy||!newAllergen.trim()}>{savingAllergy?'Adding…':(isEn?'+ Add allergy':'+ 新增過敏')}</Btn>
       </Card>
+
+      <SecLabel>{isEn?'Conditions':'病況'}</SecLabel>
+      {loadingConditions&&<div style={{textAlign:'center',fontSize:'12px',color:C.textMuted,padding:'10px'}}>{isEn?'Loading…':'載入中…'}</div>}
+      {!loadingConditions&&myConditions.length===0&&<div style={{fontSize:'12px',color:C.textMuted,padding:'4px 0 12px'}}>{isEn?'Nothing on file yet.':'暫無記錄。'}</div>}
+      {!loadingConditions&&myConditions.length>0&&<>
+        <input value={conditionSearch} onChange={e=>setConditionSearch(e.target.value)} placeholder={isEn?'Search conditions':'搜尋病況'} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box'}}/>
+        {visibleConditions.map(c=>(
+          <Card key={c.id} style={{padding:'10px 14px',marginBottom:'6px',display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+            <div>
+              <div style={{fontSize:'13px',fontWeight:600}}>{c.condition_name}</div>
+              <div style={{fontSize:'11px',color:C.textMuted}}>{[c.diagnosed_year,c.severity,c.active?(isEn?'active':'現患'):(isEn?'resolved':'已康復')].filter(Boolean).join(' · ')}</div>
+            </div>
+            <span onClick={()=>handleRemoveCondition(c.id)} style={{fontSize:'12px',color:C.red,cursor:'pointer'}}>{isEn?'Remove':'移除'}</span>
+          </Card>
+        ))}
+        {!conditionSearchMatch&&tuckedConditions.length>0&&(showTuckedConditions ? tuckedConditions.map(c=>(
+          <Card key={c.id} style={{padding:'10px 14px',marginBottom:'6px',display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+            <div>
+              <div style={{fontSize:'13px',fontWeight:600}}>{c.condition_name}</div>
+              <div style={{fontSize:'11px',color:C.textMuted}}>{[c.diagnosed_year,c.severity,c.active?(isEn?'active':'現患'):(isEn?'resolved':'已康復')].filter(Boolean).join(' · ')}</div>
+            </div>
+            <span onClick={()=>handleRemoveCondition(c.id)} style={{fontSize:'12px',color:C.red,cursor:'pointer'}}>{isEn?'Remove':'移除'}</span>
+          </Card>
+        )) : (
+          <div onClick={()=>setShowTuckedConditions(true)} style={{fontSize:'11.5px',color:C.textMuted,padding:'8px 2px',cursor:'pointer',lineHeight:1.5}}>
+            {isEn?`${tuckedConditions.length} resolved or minor condition${tuckedConditions.length===1?'':'s'} tucked away, not deleted - tap here to show them, or search above to find one by name.`:`${tuckedConditions.length}項已康復或輕微病況已收合，並未刪除 - 點擊顯示，或於上方搜尋名稱。`}
+          </div>
+        ))}
+      </>}
 
       <SecLabel>{isEn?'Family medical history':'家族病史'}</SecLabel>
       <div style={{background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'10px',padding:'10px 14px',marginBottom:'12px',fontSize:'11px',color:C.amber,lineHeight:1.5}}>
@@ -11685,16 +11908,17 @@ function ProfileSwitcherModal({ open, onClose, activePatient, onSwitch, onAddChi
           // currently viewing. A kid dependent reads as yellow (a kid
           // always follows a parent, so no separate "dependent" signal is
           // needed - yellow alone is different enough from green); any
-          // OTHER dependent (parent, elderly, disabled) reads as light
-          // green specifically to flag "not the main profile," since
-          // those don't carry an obviously-a-kid visual cue otherwise.
+          // OTHER dependent (parent, elderly, disabled) reads as blue,
+          // per your call.
           const isDependentRow = !!p.parent_patient_id
           const isKidRow = isDependentRow && (p.dependent_relationship==null || p.dependent_relationship==='child')
           const locked = isLocked(idx)
           const relLabel = DEPENDENT_RELATIONSHIPS.find(r=>r.value===p.dependent_relationship)?.label || 'Dependent'
           return (
             <div key={p.id} onClick={()=>{ if (locked) { handleSubscribeGuardian(); return } onSwitch(p);onClose()}} style={{display:'flex',alignItems:'center',gap:'12px',padding:'10px 6px',cursor:'pointer',background:p.id===activePatient.id?__theme.accentXLight:'transparent',borderRadius:'10px',opacity:locked?0.55:1}}>
-              <div style={{width:40,height:40,borderRadius:'50%',background:isKidRow?'#FFF3CD':isDependentRow?'#E3F3EA':C.greenLight,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'15px',color:isKidRow?'#E8A400':isDependentRow?'#43A879':C.green,flexShrink:0}}>{(p.preferred_name||p.full_name||'?')[0]}</div>
+              {p.photo_url
+                ? <img src={p.photo_url} alt="" style={{width:40,height:40,borderRadius:'50%',objectFit:'cover',flexShrink:0}}/>
+                : <div style={{width:40,height:40,borderRadius:'50%',background:isKidRow?'#FFF3CD':isDependentRow?'#DCEBFA':C.greenLight,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'15px',color:isKidRow?'#E8A400':isDependentRow?'#2E7BC4':C.green,flexShrink:0}}>{(p.preferred_name||p.full_name||'?')[0]}</div>}
               <div style={{flex:1,minWidth:0}}>
                 <div style={{fontSize:'14px',fontWeight:600,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{p.preferred_name||p.full_name}</div>
                 <div style={{fontSize:'11px',color:C.textMuted}}>{locked?'Locked - needs Medsa Guardian':isDependentRow?relLabel:'You'}</div>
@@ -12042,6 +12266,7 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
   const rel = DEPENDENT_RELATIONSHIPS.find(r=>r.value===relationship) || DEPENDENT_RELATIONSHIPS[0]
 
   async function handleSubmit() {
+    if (relationship==='child' && !certFile) { setError('Birth certificate is required for a child profile.'); return }
     setSaving(true); setError(null)
     try {
       const [{ data: guardian }, { count: depCount }] = await Promise.all([
@@ -12135,7 +12360,13 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
             <option value="female">Female</option>
           </select>
         </div>
-        <div style={{fontSize:'12px',color:C.textMuted,marginBottom:'6px'}}>{rel.docLabel} (optional, can add later)</div>
+        {/* Birth certificate is now required for a child profile - it's
+            the one document this app ever anchors a dependent's identity
+            to before they have their own HKID (see HkidReminderBanner),
+            so "optional, add later" left that identity check unverified
+            indefinitely for exactly the profiles that need it most. Every
+            other relationship's doc stays optional, unchanged. */}
+        <div style={{fontSize:'12px',color:C.textMuted,marginBottom:'6px'}}>{rel.docLabel}{relationship==='child'?' (required)':' (optional, can add later)'}</div>
         <input type="file" accept="image/*,application/pdf" onChange={e=>setCertFile(e.target.files[0])} style={{width:'100%',marginBottom:'20px'}}/>
 
         <div onClick={()=>setIsDisabled(d=>!d)} style={{display:'flex',alignItems:'flex-start',gap:'10px',cursor:'pointer',marginBottom:isDisabled?'10px':'20px'}}>
@@ -12148,7 +12379,7 @@ function CreateKidsProfileFlow({ parentPatient, onBack, onComplete }) {
         </div>}
 
         {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'14px'}}>{error}</div>}
-        <Btn variant="primary" style={{width:'100%'}} onClick={handleSubmit} disabled={saving||!form.fullName||!form.dob||(relationship==='child'&&!form.sex)||(isDisabled&&!disabilityProofFile)}>{saving?'Creating…':'Create profile'}</Btn>
+        <Btn variant="primary" style={{width:'100%'}} onClick={handleSubmit} disabled={saving||!form.fullName||!form.dob||(relationship==='child'&&(!form.sex||!certFile))||(isDisabled&&!disabilityProofFile)}>{saving?'Creating…':'Create profile'}</Btn>
       </div>
     </div>
   )
@@ -12723,12 +12954,13 @@ export default function PatientApp({ liveData={} }) {
   const [screen,setScreen]=useState('home')
   // Bell icon badge - Home already computes the one real combined count
   // (undismissed alerts + unread doctor/insurance messages), it just
-  // reports it up here so the number is visible from every screen, not
-  // only while scrolled to Home's own Message board. scrollToMessages
-  // is a counter (not a boolean) so tapping the bell twice in a row -
-  // already on Home, nothing else changed - still re-triggers the scroll.
+  // reports it up here so the number is visible from every screen. Home
+  // itself now stays mounted (just hidden) behind every other screen
+  // instead of unmounting, so this count and the panel below both stay
+  // live regardless of which screen is actually showing - it used to
+  // only refresh again once you scrolled back to Home.
   const [notificationCount,setNotificationCount]=useState(0)
-  const [scrollToMessages,setScrollToMessages]=useState(0)
+  const [notifOpen,setNotifOpen]=useState(false)
   // Calendar's "View record" deep-links into Records: land on the real
   // record (expanded, real PDF triggered) instead of a second, weaker
   // summary living inside Calendar itself.
@@ -12996,10 +13228,10 @@ export default function PatientApp({ liveData={} }) {
   // original two, with every white-text label on it now bold (see the
   // claims-tab and unread-banner changes) rather than leaning on color
   // alone for legibility.
-  const themeAccent = isKidDependent ? '#E8A400' : isOtherDependent ? '#43A879' : bumpActive ? '#DE6A93' : C.green
-  const themeAccentMid = isKidDependent ? '#F5C242' : isOtherDependent ? '#6FC89D' : bumpActive ? '#EC9FBB' : C.greenMid
-  const themeAccentLight = isKidDependent ? '#FFF3CD' : isOtherDependent ? '#E3F3EA' : bumpActive ? '#FCE4EC' : C.greenLight
-  const themeAccentXLight = isKidDependent ? '#FFFBF0' : isOtherDependent ? '#F3FAF6' : bumpActive ? '#FFF5F8' : C.greenXLight
+  const themeAccent = isKidDependent ? '#E8A400' : isOtherDependent ? '#2E7BC4' : bumpActive ? '#DE6A93' : C.green
+  const themeAccentMid = isKidDependent ? '#F5C242' : isOtherDependent ? '#6BA8DE' : bumpActive ? '#EC9FBB' : C.greenMid
+  const themeAccentLight = isKidDependent ? '#FFF3CD' : isOtherDependent ? '#DCEBFA' : bumpActive ? '#FCE4EC' : C.greenLight
+  const themeAccentXLight = isKidDependent ? '#FFFBF0' : isOtherDependent ? '#F0F7FD' : bumpActive ? '#FFF5F8' : C.greenXLight
 
   // Real bug found live-testing: Bump is only ever started from inside
   // Account Settings, but Stripe's redirect back lands on a fresh page
@@ -13114,27 +13346,35 @@ export default function PatientApp({ liveData={} }) {
           ))}
         </div>
         {/* Bell - one numbered entry point for everything Home's own
-            Message board already tracks (undismissed alerts + unread
-            doctor/insurance messages), reachable from any screen instead
-            of only by scrolling down Home. Jumps to Home and scrolls
-            straight to that section rather than duplicating it as a
-            separate screen. */}
-        {signedInPatient&&<div onClick={()=>{setScreen('home');setScrollToMessages(n=>n+1)}} style={{position:'relative',width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.18)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',cursor:'pointer',flexShrink:0,marginLeft:'8px',fontSize:'15px'}} title={isEn?'Notifications':'通知'}>
-          🔔
+            alerts+messages feed already tracks (undismissed alerts +
+            unread doctor/insurance messages), reachable from any screen.
+            Per your call: opens as its own panel over whatever screen
+            you're on, rather than navigating to Home and scrolling down
+            to a board embedded in its feed. */}
+        {signedInPatient&&<div onClick={()=>setNotifOpen(true)} style={{position:'relative',width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.18)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',cursor:'pointer',flexShrink:0,marginLeft:'8px'}} title={isEn?'Notifications':'通知'}>
+          <Icon name="bell" size={16}/>
           {notificationCount>0&&<span style={{position:'absolute',top:-3,right:-3,background:C.red,color:'#fff',fontSize:'9px',fontWeight:700,borderRadius:'10px',minWidth:16,height:16,padding:'0 3px',display:'flex',alignItems:'center',justifyContent:'center',lineHeight:1}}>{notificationCount>99?'99+':notificationCount}</span>}
         </div>}
         {/* Instagram-style profile switcher entry point - tap your own
             avatar to switch into a linked dependent profile or add one.
             Only shown for a real signed-in account (switching makes no
             sense in demo mode, which has no real patient row to link). */}
-        {signedInPatient&&<div onClick={()=>setSwitcherOpen(true)} style={{width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.9)',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'13px',color:themeAccent,cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>{(patient.preferred_name||patient.full_name||'?')[0]}</div>}
+        {signedInPatient&&(patient.photo_url
+          ? <img src={patient.photo_url} alt="" onClick={()=>setSwitcherOpen(true)} style={{width:30,height:30,borderRadius:'50%',objectFit:'cover',cursor:'pointer',flexShrink:0,marginLeft:'8px'}}/>
+          : <div onClick={()=>setSwitcherOpen(true)} style={{width:30,height:30,borderRadius:'50%',background:'rgba(255,255,255,0.9)',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'13px',color:themeAccent,cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>{(patient.preferred_name||patient.full_name||'?')[0]}</div>)}
       </div>
       <div data-app-scroll-root style={{flex:1,overflowY:'auto'}}>
-        {screen==='home'&&<HomeScreen onNav={setScreen} onOpenInquiry={(id)=>{setDeepLinkInquiryId(id);setScreen('insurance')}} isEn={isEn} onOpenEmergencySetup={()=>setEmergencyOpen(true)} onOpenShare={()=>setShareOpen(true)} onOpenSignUp={()=>{setSignedInPatient(null);setShowGate(true)}} emergencyConsented={emergencyConsented} patient={patient} appointments={liveAppointments} claims={liveClaims} onRefreshData={loadRealData} themeAccent={themeAccent} themeAccentMid={themeAccentMid} themeAccentLight={themeAccentLight} themeAccentXLight={themeAccentXLight} bumpActive={bumpActive} onSwitchToPatient={switchToPatient} onNotificationCountChange={setNotificationCount} scrollToMessagesTrigger={scrollToMessages} onPatientUpdated={async()=>{
+        {/* Kept mounted (just hidden) instead of unmounting on every other
+            screen - per your call, the bell's panel needs to open with
+            live data from anywhere, not only once you've scrolled back to
+            Home and its effects have re-run. */}
+        <div style={{display:screen==='home'?'block':'none'}}>
+        <HomeScreen onNav={setScreen} onOpenInquiry={(id)=>{setDeepLinkInquiryId(id);setScreen('insurance')}} isEn={isEn} onOpenEmergencySetup={()=>setEmergencyOpen(true)} onOpenShare={()=>setShareOpen(true)} onOpenSignUp={()=>{setSignedInPatient(null);setShowGate(true)}} emergencyConsented={emergencyConsented} patient={patient} appointments={liveAppointments} claims={liveClaims} onRefreshData={loadRealData} themeAccent={themeAccent} themeAccentMid={themeAccentMid} themeAccentLight={themeAccentLight} themeAccentXLight={themeAccentXLight} bumpActive={bumpActive} onSwitchToPatient={switchToPatient} onNotificationCountChange={setNotificationCount} notifOpen={notifOpen} onNotifOpenChange={setNotifOpen} onPatientUpdated={async()=>{
           if (!signedInPatient?.id) return
           const { data } = await supabase.from('patients').select('*').eq('id', signedInPatient.id).maybeSingle()
           if (data) setSignedInPatient(data)
-        }}/>}
+        }}/>
+        </div>
         {screen==='records'&&<RecordsScreen isEn={isEn} records={liveRecords} conditions={liveConditions} vaccinations={liveVaccinations} patient={patient} transactions={liveTransactions} referrals={liveReferrals} onShareBundle={(ids)=>{setShareRecordIds(ids);setShareOpen(true)}} deepLinkRecordId={deepLinkRecordId} onConsumeDeepLink={()=>setDeepLinkRecordId(null)}/>}
         {screen==='doctors'&&<DoctorsScreen isEn={isEn} patient={patient}/>}
         {screen==='healthcolumn'&&<HealthColumnScreen isEn={isEn} patient={patient} onNav={setScreen}/>}
