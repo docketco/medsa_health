@@ -202,13 +202,14 @@ export default function MedicalScanPage() {
   async function handleForcePasswordChange() {
     if (!forcedNewPassword || forcedNewPassword !== forcedConfirmPassword) return
     setForcingPasswordChange(true); setForcePasswordError(null)
-    // Real bug found live-testing: set_staff_password only ever writes
-    // when pin_hash is still null (a one-time-onboarding guard) - it
-    // silently no-ops for an account that already has a temp password,
-    // which is every bulk-imported account this screen exists for. The
-    // real reset needs service_role (admin_reset_staff_password), so
-    // this goes through a server route instead of a direct client RPC.
-    const res = await fetch('/api/staff/force_change_password', {
+    // Per your call: this is its own password now, separate from
+    // ClinicOps's - force_change_scan_password.js is the scan-specific
+    // twin of ClinicOps's own force_change_password.js, same shape, but
+    // targeting scan_pin_hash/must_change_scan_password via service_role
+    // (set_staff_scan_password only ever writes once, same one-time-
+    // onboarding guard as its ClinicOps counterpart, so a real reset
+    // needs this server leg rather than a direct client RPC).
+    const res = await fetch('/api/staff/force_change_scan_password', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ medsaId: selectedStaff.medsa_id, oldPassword: pin, newPassword: forcedNewPassword }),
     })

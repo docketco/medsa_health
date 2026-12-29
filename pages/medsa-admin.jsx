@@ -17,6 +17,7 @@ import { COMMUNITY_ENABLED } from '../lib/featureFlags'
 import { AD_PRICING_MONTH_OPTIONS, monthsLabel } from '../lib/adPricingMenu'
 import { REFERRAL_FEE_ENABLED } from '../lib/featureFlags'
 import { GOVERNMENT_SCHEMES } from '../lib/governmentSchemes'
+import { STAFF_CREDENTIALS_SAFE_COLUMNS } from '../lib/staffCredentialsColumns'
 import Icon from '../components/shared/Icon'
 import { SecLabel } from '../components/shared/UI'
 import { PlanManager, InsuranceAdminClaimsLog, AgentClaimView } from '../components/insurance/InsuranceApp'
@@ -2086,6 +2087,33 @@ function ClinicsTab() {
   const [renewingId, setRenewingId] = useState(null)
   const [renewDate, setRenewDate] = useState('')
 
+  // Backup/safety-net per your call - a clinic's own practice manager is
+  // the normal way to offboard their staff (ClinicOpsApp's own Offboard
+  // button), but Medsa admin needs the same ability directly, same real
+  // mechanism (status: 'offboarded', which every login-scoping query
+  // already filters out), for when the practice manager can't/won't act
+  // (locked out themselves, unresponsive, an account created in error).
+  const [expandedStaffId, setExpandedStaffId] = useState(null)
+  const [staffByClinic, setStaffByClinic] = useState({})
+  const [loadingStaffId, setLoadingStaffId] = useState(null)
+
+  async function handleToggleStaff(clinicId) {
+    if (expandedStaffId === clinicId) { setExpandedStaffId(null); return }
+    setExpandedStaffId(clinicId)
+    if (staffByClinic[clinicId]) return
+    setLoadingStaffId(clinicId)
+    const { data } = await supabase.from('staff_credentials').select(STAFF_CREDENTIALS_SAFE_COLUMNS)
+      .eq('institution_id', clinicId).eq('status', 'active').order('full_name')
+    setStaffByClinic(prev => ({ ...prev, [clinicId]: data || [] }))
+    setLoadingStaffId(null)
+  }
+
+  async function handleAdminOffboardStaff(person, clinicId) {
+    if (!window.confirm(`Offboard ${person.full_name} (${person.medsa_id})? This can't be reversed - they'll immediately lose access on both ClinicOps and medical-scan. Re-onboarding afterward creates a brand new account, not a restore.`)) return
+    await supabase.from('staff_credentials').update({ status: 'offboarded', offboarded_by: 'medsa-admin', offboarded_at: new Date().toISOString() }).eq('id', person.id)
+    setStaffByClinic(prev => ({ ...prev, [clinicId]: prev[clinicId].filter(s => s.id !== person.id) }))
+  }
+
   // Real gap found live-testing: /clinic-signup used to create a fully
   // active admin login with real prescribing/billing access the instant
   // the form was submitted - no Medsa review at all, unlike /institution-
@@ -2116,7 +2144,7 @@ function ClinicsTab() {
     if (inst.created_by_email) {
       fetch('/api/staff/send_onboarding_email', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ email: inst.created_by_email, fullName: inst.created_by_name, medsaId, tempPassword }),
+        body: JSON.stringify({ email: inst.created_by_email, fullName: inst.created_by_name, medsaId, tempPassword, includeCsvTemplate: true }),
       }).catch(()=>{})
     }
     setApprovingSignupId(null)
@@ -2182,7 +2210,7 @@ function ClinicsTab() {
     if (form.adminEmail.trim()) {
       fetch('/api/staff/send_onboarding_email', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ email: form.adminEmail.trim(), fullName: form.adminName.trim(), medsaId, tempPassword }),
+        body: JSON.stringify({ email: form.adminEmail.trim(), fullName: form.adminName.trim(), medsaId, tempPassword, includeCsvTemplate: true }),
       }).catch(()=>{})
     }
 
@@ -2287,6 +2315,20 @@ function ClinicsTab() {
                   <button onClick={()=>handleRenew(c)} disabled={!renewDate} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
                 </div>
               : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginTop:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date</button>}
+            <button onClick={()=>handleToggleStaff(c.id)} style={{width:'100%',marginTop:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{expandedStaffId===c.id?'Hide staff':'View staff'}</button>
+            {expandedStaffId===c.id&&<div style={{marginTop:'8px'}}>
+              {loadingStaffId===c.id&&<div style={{fontSize:'12px',color:C.textMuted,padding:'6px 0'}}>Loading…</div>}
+              {staffByClinic[c.id]&&staffByClinic[c.id].length===0&&<div style={{fontSize:'12px',color:C.textMuted,padding:'6px 0'}}>No active staff on file.</div>}
+              {staffByClinic[c.id]&&staffByClinic[c.id].map(s=>(
+                <div key={s.id} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'6px 0',borderTop:`0.5px solid ${C.border}`}}>
+                  <div>
+                    <div style={{fontSize:'12px',fontWeight:600}}>{s.full_name} <span style={{fontWeight:400,color:C.textMuted}}>({s.role}{s.department?` · ${s.department}`:''})</span></div>
+                    <div style={{fontSize:'10px',color:C.textMuted}}>{s.medsa_id}{s.email?` · ${s.email}`:''}</div>
+                  </div>
+                  <button onClick={()=>handleAdminOffboardStaff(s,c.id)} style={{padding:'5px 10px',background:C.redLight,color:C.red,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',flexShrink:0}}>Offboard</button>
+                </div>
+              ))}
+            </div>}
           </div>
         )
       })}

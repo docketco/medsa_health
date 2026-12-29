@@ -597,9 +597,17 @@ const mapped = (data||[]).map(s => ({
   }
 
   const [forcedNewPassword,setForcedNewPassword]=useState('')
+  const [forcedConfirmPassword,setForcedConfirmPassword]=useState('')
   const [forcingPasswordChange,setForcingPasswordChange]=useState(false)
   const [forcePasswordError,setForcePasswordError]=useState(null)
+  const forcedPasswordsMismatch = forcedConfirmPassword.length>0 && forcedNewPassword!==forcedConfirmPassword
   async function handleForcePasswordChange() {
+    // Real gap found live-testing: no confirm field meant a typo in the
+    // new password here just quietly locked someone out of their own
+    // account (set, but not what they meant to type, with no way to
+    // notice before it's too late) - same confirm-password pattern
+    // medical-scan's own forced-change screen already uses.
+    if (!forcedNewPassword || forcedNewPassword!==forcedConfirmPassword) return
     setForcingPasswordChange(true); setForcePasswordError(null)
     // Real bug found live-testing: set_staff_password only ever writes
     // when pin_hash is still null (a one-time-onboarding guard) - it
@@ -613,7 +621,7 @@ const mapped = (data||[]).map(s => ({
     })
     const data = await res.json()
     if (data.status !== 'OK') { setForcingPasswordChange(false); setForcePasswordError(data.message || 'Could not set your new password - try a stronger one.'); return }
-    setForcingPasswordChange(false); setForcedNewPassword('')
+    setForcingPasswordChange(false); setForcedNewPassword(''); setForcedConfirmPassword('')
     await continueLoginAfterPasswordVerified()
   }
 
@@ -682,10 +690,13 @@ const mapped = (data||[]).map(s => ({
             <div style={{fontSize:'14px',fontWeight:600,marginBottom:'6px',textAlign:'center'}}>Choose your own password</div>
             <div style={{fontSize:'12px',color:C.textSub,marginBottom:'18px',textAlign:'center',lineHeight:1.5}}>This account is still using its one-time temporary password - set a real one of your own to continue.</div>
             <input type="password" value={forcedNewPassword} onChange={e=>{setForcedNewPassword(e.target.value);setForcePasswordError(null)}} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)"
-              onKeyDown={e=>e.key==='Enter'&&!forcingPasswordChange&&forcedNewPassword&&handleForcePasswordChange()}
-              style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',textAlign:'center',marginBottom:'14px',boxSizing:'border-box'}}/>
+              style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',textAlign:'center',marginBottom:'10px',boxSizing:'border-box'}}/>
+            <input type="password" value={forcedConfirmPassword} onChange={e=>{setForcedConfirmPassword(e.target.value);setForcePasswordError(null)}} placeholder="Confirm password"
+              onKeyDown={e=>e.key==='Enter'&&!forcingPasswordChange&&forcedNewPassword&&!forcedPasswordsMismatch&&forcedConfirmPassword&&handleForcePasswordChange()}
+              style={{width:'100%',border:`0.5px solid ${forcedPasswordsMismatch?C.red:C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',textAlign:'center',marginBottom:forcedPasswordsMismatch?'6px':'14px',boxSizing:'border-box'}}/>
+            {forcedPasswordsMismatch&&<div style={{fontSize:'12px',color:C.red,textAlign:'center',marginBottom:'8px'}}>Passwords don't match.</div>}
             {forcePasswordError&&<div style={{fontSize:'12px',color:C.red,textAlign:'center',marginBottom:'14px'}}>{forcePasswordError}</div>}
-            <Btn variant="primary" style={{width:'100%'}} onClick={handleForcePasswordChange} disabled={forcingPasswordChange||!forcedNewPassword}>{forcingPasswordChange?'Saving…':'Set password & continue'}</Btn>
+            <Btn variant="primary" style={{width:'100%'}} onClick={handleForcePasswordChange} disabled={forcingPasswordChange||!forcedNewPassword||!forcedConfirmPassword||forcedPasswordsMismatch}>{forcingPasswordChange?'Saving…':'Set password & continue'}</Btn>
           </div>
         )}
         {stage==='device_otp'&&(
@@ -4715,11 +4726,21 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       // on (doctor/nurse with a real e-PC link) - a bulk-imported front
       // desk or admin row never shows up there, so don't tell them it does.
       const scanAccess = (row.role==='doctor' || rowIsNurse) && !!row.epc_link?.trim()
+      // Per your call: ClinicOps and medical-scan no longer share one
+      // password - a scan-eligible hire gets a second, separate one-time
+      // temp password just for medical-scan (set_staff_scan_password is
+      // its own one-time-write guard, same shape as set_staff_password
+      // but on scan_pin_hash).
+      let scanTempPassword = null
+      if (scanAccess) {
+        scanTempPassword = generateTempPassword()
+        await supabase.rpc('set_staff_scan_password', { p_medsa_id: medsaId, p_new_password: scanTempPassword })
+      }
       fetch('/api/staff/send_onboarding_email', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ email: row.email.trim(), fullName: row.full_name, medsaId, tempPassword, scanAccess }),
+        body: JSON.stringify({ email: row.email.trim(), fullName: row.full_name, medsaId, tempPassword, scanAccess, scanTempPassword }),
       }).catch(()=>{})
-      newLogins.push({ name: row.full_name, medsaId, tempPassword })
+      newLogins.push({ name: row.full_name, medsaId, tempPassword, scanTempPassword })
       imported++
     }
     setBulkImportResult({ imported, skipped: skippedRows.length, skippedRows, total: rows.length, newLogins })
@@ -4858,14 +4879,14 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
         {'\u2191'} Bulk import staff CSV
         <input type="file" accept=".csv" onChange={handleStaffBulkFile} style={{display:'none'}}/>
       </label>
-      <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'16px'}}>Requires full_name, email (used for password reset), role (doctor / clinic_assistant / admin), department per row (doctors also require date_of_birth). Doctors and nurse-flagged clinic assistants also require epc_link and hkid - together these are the real identity match: if the same HKID + e-PC is already on file from another clinic, this links to that same practitioner instead of creating a disconnected new one, so they log in once and switch clinics. Add is_nurse (true/false) for a clinic_assistant who's also a credentialed nurse. Everyone imported gets their own real, hashed, random one-time temporary password (shown below after import) - each person changes it themselves once they can log in. Doctors still confirm their own MCHK declaration individually; this is never set on their behalf. Staff without an e-PC (not a doctor or nurse) are onboarded separately by Medsa directly with their own generated QR code.</div>
+      <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'16px'}}>Requires full_name, email (used for password reset), role (doctor / clinic_assistant / admin), department per row (doctors also require date_of_birth). Doctors and nurse-flagged clinic assistants also require epc_link and hkid - together these are the real identity match: if the same HKID + e-PC is already on file from another clinic, this links to that same practitioner instead of creating a disconnected new one, so they log in once and switch clinics. Add is_nurse (true/false) for a clinic_assistant who's also a credentialed nurse. Everyone imported gets their own real, hashed, random one-time temporary password for ClinicOps (shown below after import) - doctors and e-PC-linked nurses get a second, separate one-time temp password for medical-scan too, since the two no longer share one password. Each person changes their own password(s) themselves once they can log in. Doctors still confirm their own MCHK declaration individually; this is never set on their behalf. Staff without an e-PC (not a doctor or nurse) are onboarded separately by Medsa directly with their own generated QR code.</div>
       {bulkImportResult&&<div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'10px',padding:'10px 14px',marginBottom:'16px',fontSize:'12px',color:C.green}}>
         Staff import: {bulkImportResult.imported} of {bulkImportResult.total} rows imported{bulkImportResult.skipped>0?`, ${bulkImportResult.skipped} skipped`:''}.
         {bulkImportResult.skippedRows?.length>0&&<div style={{marginTop:'4px'}}>Skipped: {bulkImportResult.skippedRows.join(', ')}</div>}
         {bulkImportResult.newLogins?.length>0&&<div style={{marginTop:'8px'}}>
           <div style={{fontWeight:600,marginBottom:'4px'}}>One-time temporary passwords - write these down, they won't be shown again. Also emailed directly to each new hire where an email address was given (best-effort - if no email provider is connected yet, that part silently no-ops and this list is the real handoff):</div>
           {bulkImportResult.newLogins.map(l=>(
-            <div key={l.medsaId}>{l.name} ({l.medsaId}): {l.tempPassword}</div>
+            <div key={l.medsaId}>{l.name} ({l.medsaId}): ClinicOps {l.tempPassword}{l.scanTempPassword?` · medical-scan ${l.scanTempPassword}`:''}</div>
           ))}
         </div>}
       </div>}
