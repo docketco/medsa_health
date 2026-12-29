@@ -2104,13 +2104,20 @@ function ClinicsTab() {
     const tempPassword = `Temp${Math.floor(1000+Math.random()*9000)}!`
     const { error: staffErr } = await supabase.from('staff_credentials').insert({
       institution_source: 'clinic_ops', institution_id: inst.id, medsa_id: medsaId,
-      full_name: inst.created_by_name, role: 'admin', department: 'All departments',
+      full_name: inst.created_by_name, email: inst.created_by_email, role: 'admin', department: 'All departments',
       onboarded_by: 'self-signup-approved', status: 'active', verification_status: 'verified', mchk_declaration_agreed: false,
+      must_change_password: true,
     })
     if (staffErr) { setApprovingSignupId(null); setSignupError(staffErr.message); return }
     const { error: pwErr } = await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
     if (pwErr) { setApprovingSignupId(null); setSignupError(pwErr.message); return }
     await supabase.from('institutions').update({ onboarding_status: 'approved' }).eq('id', inst.id)
+    if (inst.created_by_email) {
+      fetch('/api/staff/send_onboarding_email', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ email: inst.created_by_email, fullName: inst.created_by_name, medsaId, tempPassword }),
+      }).catch(()=>{})
+    }
     setApprovingSignupId(null)
     setSignupResult({ clinicName: inst.name, adminEmail: inst.created_by_email, medsaId, tempPassword })
     load()
@@ -2165,10 +2172,17 @@ function ClinicsTab() {
     const tempPassword = `Temp${Math.floor(1000+Math.random()*9000)}!`
     await supabase.from('staff_credentials').insert({
       institution_source: 'clinic_ops', institution_id: institution.id, medsa_id: medsaId,
-      full_name: form.adminName.trim(), role: 'admin', department: 'All departments',
+      full_name: form.adminName.trim(), email: form.adminEmail.trim(), role: 'admin', department: 'All departments',
       onboarded_by: 'medsa-admin', status: 'active', verification_status: 'verified', mchk_declaration_agreed: false,
+      must_change_password: true,
     })
     await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
+    if (form.adminEmail.trim()) {
+      fetch('/api/staff/send_onboarding_email', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ email: form.adminEmail.trim(), fullName: form.adminName.trim(), medsaId, tempPassword }),
+      }).catch(()=>{})
+    }
 
     setResult({ medsaId, tempPassword, verified: verification.overall_status==='verified' })
     setSaving(false)

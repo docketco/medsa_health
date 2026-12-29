@@ -4709,9 +4709,13 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       // send_onboarding_email.js) emailed directly to the new hire.
       const tempPassword = generateTempPassword()
       await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
+      // Same eligibility check medical-scan.jsx's own staff list filters
+      // on (doctor/nurse with a real e-PC link) - a bulk-imported front
+      // desk or admin row never shows up there, so don't tell them it does.
+      const scanAccess = (row.role==='doctor' || rowIsNurse) && !!row.epc_link?.trim()
       fetch('/api/staff/send_onboarding_email', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ email: row.email.trim(), fullName: row.full_name, medsaId, tempPassword }),
+        body: JSON.stringify({ email: row.email.trim(), fullName: row.full_name, medsaId, tempPassword, scanAccess }),
       }).catch(()=>{})
       newLogins.push({ name: row.full_name, medsaId, tempPassword })
       imported++
