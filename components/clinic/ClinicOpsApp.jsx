@@ -343,12 +343,41 @@ function generateTempPassword() {
 
 function StaffLogin({ onLogin, kickedOutMessage }) {
   const [staff,setStaff]=useState([])
-  const [loading,setLoading]=useState(true)
+  const [loading,setLoading]=useState(false) // nothing to load until an institution is picked below
   const [pin,setPin]=useState('')
   const [pinError,setPinError]=useState(false)
   const [checkingPin,setCheckingPin]=useState(false)
   const [selected,setSelected]=useState(null)
-  const [stage,setStage]=useState('pick') // pick | pin | device_otp | forgot | forgot_otp
+  // Real gap found live-testing, same one closed on /medical-scan: this
+  // used to show literally every clinic's staff nationwide to anyone who
+  // reached /clinic-ops, no gate before even that - pick your clinic
+  // first, same institutions + staff_credentials.institution_id that
+  // was already there, now actually used to scope the login itself.
+  const [institutionQuery,setInstitutionQuery]=useState('')
+  const [institutionResults,setInstitutionResults]=useState(null)
+  const [selectedInstitution,setSelectedInstitution]=useState(null)
+  const [stage,setStage]=useState('institution') // institution | pick | pin | device_otp | forgot | forgot_otp
+
+  useEffect(() => {
+    const q = institutionQuery.trim()
+    if (q.length < 2) { setInstitutionResults(null); return }
+    const t = setTimeout(async () => {
+      const { data } = await supabase.from('institutions')
+        .select('id, name').eq('institution_type', 'clinic')
+        .not('onboarding_status', 'in', '(pending_review,rejected)')
+        .ilike('name', `%${q}%`).order('name').limit(15)
+      setInstitutionResults(data || [])
+    }, 250)
+    return () => clearTimeout(t)
+  }, [institutionQuery])
+
+  function handleSelectInstitution(inst) {
+    setSelectedInstitution(inst); setStage('pick')
+  }
+  function handleChangeInstitution() {
+    setSelectedInstitution(null); setStaff([]); setSelected(null)
+    setInstitutionQuery(''); setInstitutionResults(null); setStage('institution')
+  }
   const [forgotSending,setForgotSending]=useState(false)
   const [forgotError,setForgotError]=useState(null)
   const [forgotMaskedEmail,setForgotMaskedEmail]=useState(null)
@@ -387,14 +416,16 @@ function StaffLogin({ onLogin, kickedOutMessage }) {
 
 
   useEffect(() => {
+    if (!selectedInstitution) return
     async function load() {
       setLoading(true)
       // Real query against the same shared staff_credentials table
       // PractitionerApp uses - clinic_staff was retired before ever going
       // live, so a clinic doctor's identity is portable if they ever also
-      // work at a Medsa-partnered hospital later.
+      // work at a Medsa-partnered hospital later. Now scoped to the
+      // clinic picked above, not every clinic nationwide.
       const { data } = await supabase.from('staff_credentials').select('medsa_id,full_name,role,department,is_nurse,institution_id,practitioner_portal_enabled,practitioner_identity_id,registration_number,registration_expiry,epc_link,registering_body,email')
-  .eq('institution_source','clinic_ops').eq('status','active').order('full_name')
+  .eq('institution_source','clinic_ops').eq('status','active').eq('institution_id', selectedInstitution.id).order('full_name')
 const mapped = (data||[]).map(s => ({
   id: s.medsa_id, name: s.full_name, role: s.role,
   roleLabel: ROLE_LABELS[s.role]||s.role, color: ROLE_COLORS[s.role]||C.textMuted,
@@ -407,7 +438,7 @@ const mapped = (data||[]).map(s => ({
       setLoading(false)
     }
     load()
-  }, [])
+  }, [selectedInstitution])
 
   // A random id this browser keeps in localStorage so the app can tell
   // "have I seen this device before for this account" apart from
@@ -592,6 +623,7 @@ const mapped = (data||[]).map(s => ({
         <div style={{textAlign:'center',marginBottom:'28px'}}>
           <div style={{fontSize:'22px',fontWeight:700,color:C.text}}>Medsa Clinic</div>
           <div style={{fontSize:'13px',color:C.textSub,marginTop:'4px'}}>
+            {stage==='institution'&&'Which clinic are you with?'}
             {stage==='pick'&&'Select your account to sign in'}
             {stage==='pin'&&'Enter your PIN'}
             {stage==='force_password_change'&&'Set a new password'}
@@ -599,9 +631,20 @@ const mapped = (data||[]).map(s => ({
             {(stage==='forgot'||stage==='forgot_otp')&&'Reset your password'}
           </div>
         </div>
+        {stage==='institution'&&(
+          <div style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'14px',padding:'24px'}}>
+            <input type="text" value={institutionQuery} onChange={e=>setInstitutionQuery(e.target.value)} placeholder="Start typing your clinic's name…"
+              style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',boxSizing:'border-box'}}/>
+            {institutionResults&&institutionResults.length===0&&<div style={{fontSize:'12px',color:C.textMuted,marginTop:'12px',textAlign:'center'}}>No match - check the spelling, or ask your Practice Manager which name is on file.</div>}
+            {institutionResults&&institutionResults.map(i=>(
+              <div key={i.id} onClick={()=>handleSelectInstitution(i)} style={{padding:'12px 4px',borderBottom:`0.5px solid ${C.border}`,cursor:'pointer',fontSize:'14px',marginTop:'8px'}}>{i.name}</div>
+            ))}
+          </div>
+        )}
         {loading&&<div style={{textAlign:'center',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
         {!loading&&stage==='pick'&&(
           <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
+            <div onClick={handleChangeInstitution} style={{fontSize:'12px',color:C.green,cursor:'pointer',marginBottom:'4px'}}>← Not {selectedInstitution?.name}?</div>
             {staff.length===0&&<div style={{textAlign:'center',color:C.textMuted,fontSize:'13px',padding:'20px'}}>No staff onboarded yet — ask your Practice Manager to add you.</div>}
             {staff.map(s=>(
               <div key={s.id} onClick={()=>{setSelected(s);setStage('pin')}} style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'12px',padding:'14px 16px',display:'flex',alignItems:'center',gap:'12px',cursor:'pointer'}}>
