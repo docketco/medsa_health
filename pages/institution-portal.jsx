@@ -219,7 +219,8 @@ export default function InstitutionPortalPage() {
 
             <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px', marginBottom: '16px' }}>
               <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '8px' }}>Onboard staff</div>
-              <div style={{ fontSize: '11px', color: C.textMuted, marginBottom: '10px' }}>CSV needs a full_name column per row (role optional, email optional - used for a reset-password notice). Everyone imported gets their own real, hashed, random one-time temporary password, shown below after import, and must set their own before using the scanner.</div>
+              <div style={{ fontSize: '11px', color: C.amber, marginBottom: '8px' }}>Before importing, have each staff member's full name, email, and license/registration number ready - gather these first so you only have to do this once.</div>
+              <div style={{ fontSize: '11px', color: C.textMuted, marginBottom: '10px' }}>CSV needs a full_name column per row (role, email, and license_number are all optional - email is used for a reset-password notice). Everyone imported gets their own real, hashed, random one-time temporary password, shown below after import, and must set their own before using the scanner.</div>
               <label style={{ display: 'inline-block', fontSize: '12px', fontWeight: 600, padding: '9px 16px', borderRadius: '10px', cursor: 'pointer', background: C.beige, color: C.textSub }}>
                 {'\u2191'} Bulk import staff CSV
                 <input type="file" accept=".csv" onChange={handleCSVFile} style={{ display: 'none' }} disabled={importing} />

@@ -91,6 +91,7 @@ export default async function handler(req, res) {
         institution_source: 'contracted_institution', institution_id: institutionId, medsa_id: medsaId,
         full_name: row.full_name.trim(), role, department: null,
         email: row.email?.trim() || null,
+        registration_number: row.license_number?.trim() || row.registration_number?.trim() || null,
         has_epc: false, is_nurse: false, epc_link: null, hkid: null,
         mchk_declaration_agreed: false, disciplinary_status: 'none',
         onboarded_by: account.login_identifier, status: 'active', verification_status: 'verified',
