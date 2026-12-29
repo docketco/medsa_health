@@ -34,27 +34,19 @@ function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex')
 }
 
-// Real access-control gap caught live-testing: role was free text with
-// no check at all - a CSV row with role "security" or "admin" got the
-// exact same medical-scan access as "doctor" or "nurse" (lookup_patient.js's
-// institution_staff eligibility check only ever looked at
-// institution_source, never role). This import grants a login that can
-// see a patient's conditions/allergies/medications/emergency contact on
-// scan - that has to stay limited to people with an actual clinical/
-// first-responder reason to see it, not everyone an institution happens
-// to onboard. Normalizes a handful of obvious synonyms, otherwise an
-// unrecognized role is skipped outright rather than let through.
-const ALLOWED_INSTITUTION_STAFF_ROLES = new Set(['doctor', 'nurse', 'paramedic', 'emt', 'physician assistant', 'responder', 'medic'])
-const ROLE_SYNONYMS = {
-  'first responder': 'responder', 'first-responder': 'responder', 'ambulance officer': 'responder',
-  'rn': 'nurse', 'registered nurse': 'nurse', 'physician': 'doctor', 'md': 'doctor', 'pa': 'physician assistant',
-}
-function normalizeStaffRole(raw) {
-  const r = (raw || '').trim().toLowerCase()
-  if (!r) return null
-  return ROLE_SYNONYMS[r] || r
-}
-
+// Real access-control gap caught live-testing: role was free text with no
+// check at all - a CSV row with role "security" or "admin" got the exact
+// same medical-scan access as "doctor" or "nurse". First fix was a hard
+// role allow-list, but per your call that's not how this actually works
+// in practice - the institution just hands over a staff list, and it's
+// not realistic to gate by self-typed role text. The real bar instead:
+// everyone on the list has to carry a license/registration number (so
+// this isn't just a name someone typed in), and whatever position they
+// hold is shown alongside their name on every scan/access-log entry, not
+// used to silently restrict what they can see - no e-PC/government
+// registry check here (same as before - the institution's contract
+// vouches for them, not Medsa individually), just a real identifier on
+// file for every person who gets a login.
 function generateTempPassword() {
   const words = ['Coral', 'Willow', 'Amber', 'Cedar', 'Harbor', 'Lotus', 'Maple', 'Ridge', 'Delta', 'Ember']
   const word = words[Math.floor(Math.random() * words.length)]
@@ -106,17 +98,18 @@ export default async function handler(req, res) {
     const newLogins = []
     for (const row of rows) {
       if (!row.full_name?.trim()) { skippedRows.push('(no name) - full_name required'); continue }
-      const role = normalizeStaffRole(row.role)
-      if (!role || !ALLOWED_INSTITUTION_STAFF_ROLES.has(role)) {
-        skippedRows.push(`${row.full_name} - role "${row.role || '(blank)'}" isn't a recognized medical/scan role (doctor, nurse, paramedic, EMT, physician assistant, responder/medic) - this import is for people who need to see patient medical data on scan, not general institution staff`)
+      const licenseNumber = row.license_number?.trim() || row.registration_number?.trim() || ''
+      if (!licenseNumber) {
+        skippedRows.push(`${row.full_name} - a license/registration number is required (this is what makes them a real licensed person on file, not just a name typed into a spreadsheet)`)
         continue
       }
+      const role = row.role?.trim() || 'staff'
       const medsaId = `INST-${Date.now().toString(36).toUpperCase()}-${imported}`
       const { error: insErr } = await supabase.from('staff_credentials').insert({
         institution_source: 'contracted_institution', institution_id: institutionId, medsa_id: medsaId,
         full_name: row.full_name.trim(), role, department: null,
         email: row.email?.trim() || null,
-        registration_number: row.license_number?.trim() || row.registration_number?.trim() || null,
+        registration_number: licenseNumber,
         has_epc: false, is_nurse: false, epc_link: null, hkid: null,
         mchk_declaration_agreed: false, disciplinary_status: 'none',
         onboarded_by: account.login_identifier, status: 'active', verification_status: 'verified',

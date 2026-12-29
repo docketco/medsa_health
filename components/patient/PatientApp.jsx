@@ -1806,9 +1806,9 @@ function HkidReminderBanner({ isEn, patient, onNav }) {
   const show = isChildDependent && !patient.hkid && ageYears!=null && ageYears>=11 && !dismissed
   if (!show) return null
   return (
-    <div style={{margin:'0 0 16px',padding:'14px',background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',display:'flex',justifyContent:'space-between',alignItems:'center',gap:'10px'}}>
+    <div style={{margin:'0 0 16px',padding:'14px',background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'10px',display:'flex',justifyContent:'space-between',alignItems:'center',gap:'10px'}}>
       <div style={{flex:1}}>
-        <div style={{fontSize:'12.5px',fontWeight:700,marginBottom:'4px'}}>{isEn?`${patient.full_name||'This profile'} can get an HKID now`:`${patient.full_name||'此檔案'}現可申請香港身份證`}</div>
+        <div style={{fontSize:'12.5px',fontWeight:700,marginBottom:'4px',color:C.amber}}>{isEn?`${patient.full_name||'This profile'} can get an HKID now`:`${patient.full_name||'此檔案'}現可申請香港身份證`}</div>
         <div style={{fontSize:'11px',color:C.textSub,lineHeight:1.5}}>{isEn?"Worth adding once it's issued - speeds up doctor check-ins now, and the account transfer at 18 later.":'申請後建議盡快加入 - 有助現時求診登記，亦方便日後18歲轉移帳戶。'}</div>
       </div>
       <div style={{display:'flex',flexDirection:'column',gap:'6px',flexShrink:0}}>
