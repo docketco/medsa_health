@@ -15,7 +15,7 @@ export default async function handler(req, res) {
   const result = await sendEmail({
     to: email,
     subject: `${institutionName||'Your institution'} is approved on Medsa`,
-    html: `<p>Your institution's scan-access request has been approved.</p><p>Login: <b>${loginIdentifier}</b><br/>Temporary password: <b>${tempPassword}</b></p><p>Sign in at /institution-portal - you'll be asked to set your own password, then you can onboard your own staff by CSV.</p>`,
+    html: `<p>Your institution's scan-access request has been approved.</p><p>Login: <b>${loginIdentifier}</b><br/>Temporary password: <b>${tempPassword}</b></p><p>Sign in at /institution-portal - you'll be asked to set your own password first, then you can onboard your own staff by CSV.</p><p>Before you do, gather the <b>full name, email, and license/registration number</b> for each staff member you want to onboard - you'll import them all at once as a CSV, and each one gets their own one-time temporary password to sign into /medical-scan with.</p>`,
   })
   return res.status(200).json({ status: result.sent ? 'SENT' : 'NOT_SENT', reason: result.sent ? null : result.reason })
 }

@@ -1613,15 +1613,29 @@ function ScanDomainsTab() {
   // that skips a human here confirming it.
   const [approvingId, setApprovingId] = useState(null)
   const [approveVerifiedBy, setApproveVerifiedBy] = useState('')
+  const [approveContractFile, setApproveContractFile] = useState(null)
+  const [approveContractStart, setApproveContractStart] = useState('')
+  const [approveContractEnd, setApproveContractEnd] = useState('')
   const [approving, setApproving] = useState(false)
   const [approveError, setApproveError] = useState(null)
   const [approveResult, setApproveResult] = useState(null)
+  // Per your call: a self-serve request can't be approved on a name
+  // alone any more - the admin has to actually have the signed contract
+  // in hand (uploaded here) and its real period, not just assert they
+  // checked it. Same partner-contracts bucket + path-only-storage
+  // pattern as InsuranceCompaniesTab's contract upload above.
   async function handleApproveRequest(d) {
     if (!approveVerifiedBy.trim()) { setApproveError('Your name (confirming you checked the signed contract) is required.'); return }
+    if (!approveContractFile) { setApproveError('Upload the signed contract to approve.'); return }
+    if (!approveContractStart || !approveContractEnd) { setApproveError('Contract start and end dates are both required.'); return }
     setApproving(true); setApproveError(null)
+    const path = `institution_requests/${d.id}-${Date.now()}-${approveContractFile.name}`
+    const { error: upErr } = await supabase.storage.from('partner-contracts').upload(path, approveContractFile)
+    if (upErr) { setApproving(false); setApproveError(upErr.message); return }
     const { error: updErr } = await supabase.from('contracted_scan_domains').update({
       request_status: 'approved', active: true,
       contract_verified_by: approveVerifiedBy.trim(), contract_verified_at: new Date().toISOString(),
+      contract_file_path: path, contract_start_date: approveContractStart, contract_expiry_date: approveContractEnd,
     }).eq('id', d.id)
     if (updErr) { setApproving(false); setApproveError(updErr.message); return }
     const tempPassword = generateTempPassword()
@@ -1635,8 +1649,12 @@ function ScanDomainsTab() {
     }).then(r=>r.json()).catch(()=>({status:'NOT_SENT'}))
     setApproving(false)
     setApproveResult({ domainId: d.id, loginIdentifier: d.requested_by_email, tempPassword, emailSent: emailRes.status==='SENT' })
-    setApprovingId(null); setApproveVerifiedBy('')
+    setApprovingId(null); setApproveVerifiedBy(''); setApproveContractFile(null); setApproveContractStart(''); setApproveContractEnd('')
     load()
+  }
+  async function viewInstitutionContract(path) {
+    const { data } = await supabase.storage.from('partner-contracts').createSignedUrl(path, 300)
+    if (data?.signedUrl) window.open(data.signedUrl, '_blank')
   }
   async function handleRejectRequest(d) {
     await supabase.from('contracted_scan_domains').update({ request_status: 'rejected', active: false }).eq('id', d.id)
@@ -1727,7 +1745,7 @@ function ScanDomainsTab() {
         <div style={{fontSize:'13px',fontWeight:700,marginBottom:'10px'}}>Pending self-serve requests ({domains.filter(d=>d.request_status==='pending').length})</div>
         {domains.filter(d=>d.request_status==='pending').map(d=>(
           <div key={d.id} style={{background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'10px',padding:'12px 14px',marginBottom:'8px'}}>
-            <div style={{fontSize:'13px',fontWeight:600}}>{d.institution_name} <span style={{fontWeight:400,color:C.textSub}}>@{d.domain}</span></div>
+            <div style={{fontSize:'13px',fontWeight:600}}>{d.institution_name}{d.domain?<span style={{fontWeight:400,color:C.textSub}}> @{d.domain}</span>:null}</div>
             <div style={{fontSize:'12px',color:C.textSub,marginTop:'4px'}}>{d.requested_by_name} · {d.requested_by_email}{d.requested_phone?` · ${d.requested_phone}`:''}</div>
             {d.requested_note&&<div style={{fontSize:'11px',color:C.textMuted,marginTop:'4px',fontStyle:'italic'}}>"{d.requested_note}"</div>}
             {approveResult?.domainId===d.id ? (
@@ -1737,15 +1755,28 @@ function ScanDomainsTab() {
             ) : approvingId===d.id ? (
               <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.amber}`,paddingTop:'10px'}}>
                 <input value={approveVerifiedBy} onChange={e=>setApproveVerifiedBy(e.target.value)} placeholder="Your name (confirming you checked the signed contract)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px'}}/>
+                <label style={{display:'block',fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Signed contract (required to approve)</label>
+                <input type="file" onChange={e=>setApproveContractFile(e.target.files?.[0]||null)} style={{width:'100%',fontSize:'11px',marginBottom:'6px'}}/>
+                {approveContractFile&&<div style={{fontSize:'11px',color:C.green,marginBottom:'6px'}}>{approveContractFile.name}</div>}
+                <div style={{display:'flex',gap:'6px',marginBottom:'6px'}}>
+                  <div style={{flex:1}}>
+                    <label style={{display:'block',fontSize:'10px',color:C.textMuted,marginBottom:'3px'}}>Contract start</label>
+                    <input type="date" value={approveContractStart} onChange={e=>setApproveContractStart(e.target.value)} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box'}}/>
+                  </div>
+                  <div style={{flex:1}}>
+                    <label style={{display:'block',fontSize:'10px',color:C.textMuted,marginBottom:'3px'}}>Contract end</label>
+                    <input type="date" value={approveContractEnd} onChange={e=>setApproveContractEnd(e.target.value)} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box'}}/>
+                  </div>
+                </div>
                 {approveError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{approveError}</div>}
                 <div style={{display:'flex',gap:'8px'}}>
                   <button onClick={()=>handleApproveRequest(d)} disabled={approving} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{approving?'Approving…':'Confirm approval'}</button>
-                  <button onClick={()=>{setApprovingId(null);setApproveError(null)}} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                  <button onClick={()=>{setApprovingId(null);setApproveError(null);setApproveContractFile(null);setApproveContractStart('');setApproveContractEnd('')}} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
                 </div>
               </div>
             ) : (
               <div style={{display:'flex',gap:'8px',marginTop:'10px'}}>
-                <button onClick={()=>{setApprovingId(d.id);setApproveVerifiedBy('');setApproveError(null);setApproveResult(null)}} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve</button>
+                <button onClick={()=>{setApprovingId(d.id);setApproveVerifiedBy('');setApproveError(null);setApproveResult(null);setApproveContractFile(null);setApproveContractStart('');setApproveContractEnd('')}} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve</button>
                 <button onClick={()=>handleRejectRequest(d)} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.red}`,color:C.red,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Reject</button>
               </div>
             )}
@@ -1761,15 +1792,17 @@ function ScanDomainsTab() {
           <div key={d.id} style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px 14px',marginBottom:'8px'}}>
             <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}}>
               <div>
-                <div style={{fontSize:'13px',fontWeight:600}}>@{d.domain}</div>
-                <div style={{fontSize:'12px',color:C.textSub}}>{d.institution_name}</div>
+                <div style={{fontSize:'13px',fontWeight:600}}>{d.institution_name}{d.domain?<span style={{fontWeight:400,color:C.textSub}}> @{d.domain}</span>:null}</div>
                 <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Verified by {d.contract_verified_by} on {new Date(d.contract_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}{d.contract_expiry_date?` · expires ${new Date(d.contract_expiry_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}`:' · no expiry'}</div>
               </div>
               <span style={{fontSize:'10px',fontWeight:600,padding:'3px 9px',borderRadius:'20px',background:(!d.active||expired)?C.redLight:C.greenLight,color:(!d.active||expired)?C.red:C.green,whiteSpace:'nowrap'}}>
                 {!d.active?'Deactivated':expired?'Expired':'Active'}
               </span>
             </div>
-            <button onClick={()=>toggleActive(d)} style={{marginTop:'10px',width:'100%',padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{d.active?'Deactivate':'Reactivate'}</button>
+            <div style={{display:'flex',gap:'8px',marginTop:'10px'}}>
+              <button onClick={()=>toggleActive(d)} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{d.active?'Deactivate':'Reactivate'}</button>
+              {d.contract_file_path&&<button onClick={()=>viewInstitutionContract(d.contract_file_path)} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer',color:C.textSub}}>📎 View contract</button>}
+            </div>
 
             {(() => {
               // newLoginResult check comes first and keyed by domainId -
