@@ -6,6 +6,7 @@ import { getInsuranceAdapter, calculatePlatformClaimFee, calculatePaymentProcess
 import { fetchAndDownloadConsultationReceipt, fetchAndDownloadTreatmentPlanReceipt } from '../../lib/receiptPdf'
 import { broadcastIncomingCall } from '../../lib/videoCallSignal'
 import { resolveScannedPatient } from '../../lib/scannedPatientCode'
+import { GOVERNMENT_SCHEMES } from '../../lib/governmentSchemes'
 import QrScanner from '../QrScanner'
 import C from '../shared/colours'
 import Icon from '../shared/Icon'
@@ -343,12 +344,41 @@ function generateTempPassword() {
 
 function StaffLogin({ onLogin, kickedOutMessage }) {
   const [staff,setStaff]=useState([])
-  const [loading,setLoading]=useState(true)
+  const [loading,setLoading]=useState(false) // nothing to load until an institution is picked below
   const [pin,setPin]=useState('')
   const [pinError,setPinError]=useState(false)
   const [checkingPin,setCheckingPin]=useState(false)
   const [selected,setSelected]=useState(null)
-  const [stage,setStage]=useState('pick') // pick | pin | device_otp | forgot | forgot_otp
+  // Real gap found live-testing, same one closed on /medical-scan: this
+  // used to show literally every clinic's staff nationwide to anyone who
+  // reached /clinic-ops, no gate before even that - pick your clinic
+  // first, same institutions + staff_credentials.institution_id that
+  // was already there, now actually used to scope the login itself.
+  const [institutionQuery,setInstitutionQuery]=useState('')
+  const [institutionResults,setInstitutionResults]=useState(null)
+  const [selectedInstitution,setSelectedInstitution]=useState(null)
+  const [stage,setStage]=useState('institution') // institution | pick | pin | device_otp | forgot | forgot_otp
+
+  useEffect(() => {
+    const q = institutionQuery.trim()
+    if (q.length < 2) { setInstitutionResults(null); return }
+    const t = setTimeout(async () => {
+      const { data } = await supabase.from('institutions')
+        .select('id, name').eq('institution_type', 'clinic')
+        .not('onboarding_status', 'in', '(pending_review,rejected)')
+        .ilike('name', `%${q}%`).order('name').limit(15)
+      setInstitutionResults(data || [])
+    }, 250)
+    return () => clearTimeout(t)
+  }, [institutionQuery])
+
+  function handleSelectInstitution(inst) {
+    setSelectedInstitution(inst); setStage('pick')
+  }
+  function handleChangeInstitution() {
+    setSelectedInstitution(null); setStaff([]); setSelected(null)
+    setInstitutionQuery(''); setInstitutionResults(null); setStage('institution')
+  }
   const [forgotSending,setForgotSending]=useState(false)
   const [forgotError,setForgotError]=useState(null)
   const [forgotMaskedEmail,setForgotMaskedEmail]=useState(null)
@@ -387,14 +417,16 @@ function StaffLogin({ onLogin, kickedOutMessage }) {
 
 
   useEffect(() => {
+    if (!selectedInstitution) return
     async function load() {
       setLoading(true)
       // Real query against the same shared staff_credentials table
       // PractitionerApp uses - clinic_staff was retired before ever going
       // live, so a clinic doctor's identity is portable if they ever also
-      // work at a Medsa-partnered hospital later.
+      // work at a Medsa-partnered hospital later. Now scoped to the
+      // clinic picked above, not every clinic nationwide.
       const { data } = await supabase.from('staff_credentials').select('medsa_id,full_name,role,department,is_nurse,institution_id,practitioner_portal_enabled,practitioner_identity_id,registration_number,registration_expiry,epc_link,registering_body,email')
-  .eq('institution_source','clinic_ops').eq('status','active').order('full_name')
+  .eq('institution_source','clinic_ops').eq('status','active').eq('institution_id', selectedInstitution.id).order('full_name')
 const mapped = (data||[]).map(s => ({
   id: s.medsa_id, name: s.full_name, role: s.role,
   roleLabel: ROLE_LABELS[s.role]||s.role, color: ROLE_COLORS[s.role]||C.textMuted,
@@ -407,7 +439,7 @@ const mapped = (data||[]).map(s => ({
       setLoading(false)
     }
     load()
-  }, [])
+  }, [selectedInstitution])
 
   // A random id this browser keeps in localStorage so the app can tell
   // "have I seen this device before for this account" apart from
@@ -592,6 +624,7 @@ const mapped = (data||[]).map(s => ({
         <div style={{textAlign:'center',marginBottom:'28px'}}>
           <div style={{fontSize:'22px',fontWeight:700,color:C.text}}>Medsa Clinic</div>
           <div style={{fontSize:'13px',color:C.textSub,marginTop:'4px'}}>
+            {stage==='institution'&&'Which clinic are you with?'}
             {stage==='pick'&&'Select your account to sign in'}
             {stage==='pin'&&'Enter your PIN'}
             {stage==='force_password_change'&&'Set a new password'}
@@ -599,9 +632,20 @@ const mapped = (data||[]).map(s => ({
             {(stage==='forgot'||stage==='forgot_otp')&&'Reset your password'}
           </div>
         </div>
+        {stage==='institution'&&(
+          <div style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'14px',padding:'24px'}}>
+            <input type="text" value={institutionQuery} onChange={e=>setInstitutionQuery(e.target.value)} placeholder="Start typing your clinic's name…"
+              style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',boxSizing:'border-box'}}/>
+            {institutionResults&&institutionResults.length===0&&<div style={{fontSize:'12px',color:C.textMuted,marginTop:'12px',textAlign:'center'}}>No match - check the spelling, or ask your Practice Manager which name is on file.</div>}
+            {institutionResults&&institutionResults.map(i=>(
+              <div key={i.id} onClick={()=>handleSelectInstitution(i)} style={{padding:'12px 4px',borderBottom:`0.5px solid ${C.border}`,cursor:'pointer',fontSize:'14px',marginTop:'8px'}}>{i.name}</div>
+            ))}
+          </div>
+        )}
         {loading&&<div style={{textAlign:'center',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
         {!loading&&stage==='pick'&&(
           <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
+            <div onClick={handleChangeInstitution} style={{fontSize:'12px',color:C.green,cursor:'pointer',marginBottom:'4px'}}>← Not {selectedInstitution?.name}?</div>
             {staff.length===0&&<div style={{textAlign:'center',color:C.textMuted,fontSize:'13px',padding:'20px'}}>No staff onboarded yet — ask your Practice Manager to add you.</div>}
             {staff.map(s=>(
               <div key={s.id} onClick={()=>{setSelected(s);setStage('pin')}} style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'12px',padding:'14px 16px',display:'flex',alignItems:'center',gap:'12px',cursor:'pointer'}}>
@@ -4529,6 +4573,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
   const [newIsNurse,setNewIsNurse]=useState(false)
   const [newMchkDeclared,setNewMchkDeclared]=useState(false)
   const [newSchemes,setNewSchemes]=useState([])
+  const [newOtherScheme,setNewOtherScheme]=useState('')
   const [onboardError,setOnboardError]=useState(null)
   const [bulkImportResult,setBulkImportResult]=useState(null)
   const [newPin,setNewPin]=useState('')
@@ -4666,9 +4711,13 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       // send_onboarding_email.js) emailed directly to the new hire.
       const tempPassword = generateTempPassword()
       await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
+      // Same eligibility check medical-scan.jsx's own staff list filters
+      // on (doctor/nurse with a real e-PC link) - a bulk-imported front
+      // desk or admin row never shows up there, so don't tell them it does.
+      const scanAccess = (row.role==='doctor' || rowIsNurse) && !!row.epc_link?.trim()
       fetch('/api/staff/send_onboarding_email', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ email: row.email.trim(), fullName: row.full_name, medsaId, tempPassword }),
+        body: JSON.stringify({ email: row.email.trim(), fullName: row.full_name, medsaId, tempPassword, scanAccess }),
       }).catch(()=>{})
       newLogins.push({ name: row.full_name, medsaId, tempPassword })
       imported++
@@ -4747,7 +4796,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       is_nurse: newRole==='clinic_assistant' ? newIsNurse : false,
       mchk_declaration_agreed: newRole==='doctor' ? newMchkDeclared : false,
       mchk_declaration_timestamp: (newRole==='doctor' && newMchkDeclared) ? new Date().toISOString() : null,
-      schemes: newRole==='doctor' ? newSchemes : null,
+      schemes: newRole==='doctor' ? (newOtherScheme.trim() ? [...newSchemes, newOtherScheme.trim()] : newSchemes) : null,
       disciplinary_status:newDisciplinary, onboarded_by:staffMember?.name, status:'active',
       verification_status:'verified',
       practitioner_portal_enabled: newRole==='doctor' || (newRole==='clinic_assistant' && newIsNurse),
@@ -4761,7 +4810,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
     if (pwErr) { setOnboardError(`Staff created, but setting password failed: ${pwErr.message}`); return }
     setShowOnboard(false)
     setNewFirstName('');setNewLastName('');setNewEmail('');setNewDept('');setNewReg('');setNewExpiry('');setNewDisciplinary('clear');setNewPin('');setNewPinConfirm('');setUploadedDocUrl(null);setUploadedDocName(null)
-    setNewSex('');setNewDob('');setNewEpcLink('');setNewHkid('');setNewIsNurse(false);setNewMchkDeclared(false);setNewSchemes([]);setNewRegisteringBody('')
+    setNewSex('');setNewDob('');setNewEpcLink('');setNewHkid('');setNewIsNurse(false);setNewMchkDeclared(false);setNewSchemes([]);setNewOtherScheme('');setNewRegisteringBody('')
     load()
   }
 
@@ -4899,13 +4948,16 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
             I confirm that my published service details, fees, and qualifications are accurate, non-exaggerated, and comply with Section 5 and Appendix D of the MCHK Code of Professional Conduct.
           </label>}
           {newRole==='doctor'&&<div style={{marginBottom:'14px'}}>
-            <div style={{fontSize:'12px',color:C.textSub,marginBottom:'6px'}}>Government schemes participated in (self-declared)</div>
-            {[['cdcc','Chronic Disease Co-Care (CDCC)'],['dhc_network','District Health Centre Network'],['ehcv','Elderly Health Care Voucher (EHCV)'],['vaccination_subsidy','Vaccination Subsidy Scheme']].map(([key,label])=>(
+            <div style={{fontSize:'12px',color:C.textSub,marginBottom:'6px'}}>Government schemes participated in (self-declared, optional)</div>
+            {GOVERNMENT_SCHEMES.map(([key,label])=>(
               <label key={key} style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'12px',color:C.textSub,marginBottom:'6px',cursor:'pointer'}}>
                 <input type="checkbox" checked={newSchemes.includes(key)} onChange={e=>setNewSchemes(s=>e.target.checked?[...s,key]:s.filter(x=>x!==key))}/>
                 {label}
               </label>
             ))}
+            <input value={newOtherScheme} onChange={e=>setNewOtherScheme(e.target.value)} placeholder="Other scheme not listed above (optional)"
+              style={{width:'100%',padding:'8px',fontSize:'12px',marginTop:'4px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
+            <div style={{fontSize:'10px',color:C.textMuted,marginTop:'6px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet.</div>
           </div>}
           {onboardError&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px',padding:'8px 10px',background:C.redLight,borderRadius:'8px'}}>{onboardError}</div>}
           <div style={{display:'flex',gap:'8px'}}>

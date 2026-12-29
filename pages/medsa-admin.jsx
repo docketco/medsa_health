@@ -16,6 +16,7 @@ import C from '../components/shared/colours'
 import { COMMUNITY_ENABLED } from '../lib/featureFlags'
 import { AD_PRICING_MONTH_OPTIONS, monthsLabel } from '../lib/adPricingMenu'
 import { REFERRAL_FEE_ENABLED } from '../lib/featureFlags'
+import { GOVERNMENT_SCHEMES } from '../lib/governmentSchemes'
 import Icon from '../components/shared/Icon'
 import { SecLabel } from '../components/shared/UI'
 import { PlanManager, InsuranceAdminClaimsLog, AgentClaimView } from '../components/insurance/InsuranceApp'
@@ -2081,9 +2082,54 @@ function ClinicsTab() {
   const [saving, setSaving] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [result, setResult] = useState(null)
-  const [form, setForm] = useState({ name:'', medicineType:'western', businessRegNumber:'', orphfCode:'', phone:'', address:'', adminName:'', adminEmail:'', contractExpiryDate:'', schemes:[] })
+  const [form, setForm] = useState({ name:'', medicineType:'western', businessRegNumber:'', orphfCode:'', phone:'', address:'', adminName:'', adminEmail:'', contractExpiryDate:'', schemes:[], otherScheme:'' })
   const [renewingId, setRenewingId] = useState(null)
   const [renewDate, setRenewDate] = useState('')
+
+  // Real gap found live-testing: /clinic-signup used to create a fully
+  // active admin login with real prescribing/billing access the instant
+  // the form was submitted - no Medsa review at all, unlike /institution-
+  // signup which already gated on an admin Approve here. 'pending_review'
+  // (not the old, never-actually-checked 'pending' default every
+  // existing clinic already sits at) is what clinic-signup.jsx now sets,
+  // so approving/rejecting below only ever touches a brand new self-serve
+  // request, never an already-active clinic.
+  const [approvingSignupId, setApprovingSignupId] = useState(null)
+  const [signupResult, setSignupResult] = useState(null)
+  const [signupError, setSignupError] = useState(null)
+  const pendingSignups = clinics.filter(c => c.onboarding_status === 'pending_review')
+
+  async function handleApproveSignup(inst) {
+    setApprovingSignupId(inst.id); setSignupError(null)
+    const medsaId = `MED-${Date.now().toString(36).toUpperCase()}`
+    const tempPassword = `Temp${Math.floor(1000+Math.random()*9000)}!`
+    const { error: staffErr } = await supabase.from('staff_credentials').insert({
+      institution_source: 'clinic_ops', institution_id: inst.id, medsa_id: medsaId,
+      full_name: inst.created_by_name, email: inst.created_by_email, role: 'admin', department: 'All departments',
+      onboarded_by: 'self-signup-approved', status: 'active', verification_status: 'verified', mchk_declaration_agreed: false,
+      must_change_password: true,
+    })
+    if (staffErr) { setApprovingSignupId(null); setSignupError(staffErr.message); return }
+    const { error: pwErr } = await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
+    if (pwErr) { setApprovingSignupId(null); setSignupError(pwErr.message); return }
+    await supabase.from('institutions').update({ onboarding_status: 'approved' }).eq('id', inst.id)
+    if (inst.created_by_email) {
+      fetch('/api/staff/send_onboarding_email', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ email: inst.created_by_email, fullName: inst.created_by_name, medsaId, tempPassword }),
+      }).catch(()=>{})
+    }
+    setApprovingSignupId(null)
+    setSignupResult({ clinicName: inst.name, adminEmail: inst.created_by_email, medsaId, tempPassword })
+    load()
+  }
+
+  async function handleRejectSignup(inst) {
+    setApprovingSignupId(inst.id)
+    await supabase.from('institutions').update({ onboarding_status: 'rejected' }).eq('id', inst.id)
+    setApprovingSignupId(null)
+    load()
+  }
 
   async function load() {
     setLoading(true)
@@ -2119,7 +2165,8 @@ function ClinicsTab() {
       verification_status: verification.overall_status || verification.status || 'unchecked',
       contract_start_date: new Date().toISOString().slice(0,10),
       contract_expiry_date: form.contractExpiryDate || null,
-      government_schemes: form.schemes.length ? form.schemes : null,
+      government_schemes: (form.otherScheme.trim() ? [...form.schemes, form.otherScheme.trim()] : form.schemes).length
+        ? (form.otherScheme.trim() ? [...form.schemes, form.otherScheme.trim()] : form.schemes) : null,
     }).select('id').maybeSingle()
     if (instErr) { setResult({ error: instErr.message }); setSaving(false); return }
 
@@ -2127,15 +2174,22 @@ function ClinicsTab() {
     const tempPassword = `Temp${Math.floor(1000+Math.random()*9000)}!`
     await supabase.from('staff_credentials').insert({
       institution_source: 'clinic_ops', institution_id: institution.id, medsa_id: medsaId,
-      full_name: form.adminName.trim(), role: 'admin', department: 'All departments',
+      full_name: form.adminName.trim(), email: form.adminEmail.trim(), role: 'admin', department: 'All departments',
       onboarded_by: 'medsa-admin', status: 'active', verification_status: 'verified', mchk_declaration_agreed: false,
+      must_change_password: true,
     })
     await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
+    if (form.adminEmail.trim()) {
+      fetch('/api/staff/send_onboarding_email', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ email: form.adminEmail.trim(), fullName: form.adminName.trim(), medsaId, tempPassword }),
+      }).catch(()=>{})
+    }
 
     setResult({ medsaId, tempPassword, verified: verification.overall_status==='verified' })
     setSaving(false)
     setCreating(false)
-    setForm({ name:'', medicineType:'western', businessRegNumber:'', orphfCode:'', phone:'', address:'', adminName:'', adminEmail:'', contractExpiryDate:'', schemes:[] })
+    setForm({ name:'', medicineType:'western', businessRegNumber:'', orphfCode:'', phone:'', address:'', adminName:'', adminEmail:'', contractExpiryDate:'', schemes:[], otherScheme:'' })
     load()
   }
 
@@ -2163,6 +2217,29 @@ function ClinicsTab() {
       </div>}
       {result?.error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'16px'}}>{result.error}</div>}
 
+      {signupResult&&<div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'10px',padding:'14px',marginBottom:'16px'}}>
+        <div style={{fontSize:'13px',fontWeight:600,color:C.green,marginBottom:'6px'}}>✓ {signupResult.clinicName} approved</div>
+        <div style={{fontSize:'12px',color:C.textSub}}>Medsa ID: <strong>{signupResult.medsaId}</strong> · Temp password: <strong>{signupResult.tempPassword}</strong></div>
+        <div style={{fontSize:'11px',color:C.textMuted,marginTop:'4px'}}>Email it to {signupResult.adminEmail} yourself - no live email provider configured yet, not shown again here.</div>
+      </div>}
+      {signupError&&<div style={{fontSize:'12px',color:C.red,marginBottom:'16px'}}>{signupError}</div>}
+
+      {pendingSignups.length>0&&<div style={{marginBottom:'20px'}}>
+        <div style={{fontSize:'13px',fontWeight:600,marginBottom:'10px'}}>Pending self-serve requests ({pendingSignups.length})</div>
+        {pendingSignups.map(inst=>(
+          <div key={inst.id} style={{background:C.cream,border:`0.5px solid ${C.amber}`,borderRadius:'12px',padding:'14px 16px',marginBottom:'10px'}}>
+            <div style={{fontSize:'14px',fontWeight:600}}>{inst.name}</div>
+            <div style={{fontSize:'12px',color:C.textSub}}>{inst.created_by_name} · {inst.created_by_email}</div>
+            <div style={{fontSize:'12px',color:C.textSub}}>{inst.address||'No address on file'}{inst.phone?` · ${inst.phone}`:''}</div>
+            <div style={{fontSize:'11px',marginTop:'4px',color:inst.verification_status==='verified'?C.green:C.amber}}>{inst.verification_status==='verified'?'✓ BR/ORPHF matched a real registry':inst.verification_status||'Unchecked'}</div>
+            <div style={{display:'flex',gap:'8px',marginTop:'10px'}}>
+              <button onClick={()=>handleRejectSignup(inst)} disabled={approvingSignupId===inst.id} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Reject</button>
+              <button onClick={()=>handleApproveSignup(inst)} disabled={approvingSignupId===inst.id} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{approvingSignupId===inst.id?'…':'Approve'}</button>
+            </div>
+          </div>
+        ))}
+      </div>}
+
       {!creating&&<button onClick={()=>setCreating(true)} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontSize:'14px',fontWeight:600,cursor:'pointer',marginBottom:'20px'}}>+ Onboard a clinic</button>}
 
       {creating&&<div style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'12px',padding:'20px',marginBottom:'20px'}}>
@@ -2174,15 +2251,18 @@ function ClinicsTab() {
         <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Contract expiry date</div>
         <input type="date" value={form.contractExpiryDate} onChange={e=>setForm(f=>({...f,contractExpiryDate:e.target.value}))}
           style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
-        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Government schemes participated in (self-declared)</div>
-        <div style={{marginBottom:'10px'}}>
-          {[['cdcc','Chronic Disease Co-Care (CDCC)'],['dhc_network','District Health Centre Network'],['ehcv','Elderly Health Care Voucher (EHCV)'],['vaccination_subsidy','Vaccination Subsidy Scheme']].map(([key,label])=>(
+        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Government schemes participated in (self-declared, optional)</div>
+        <div style={{marginBottom:'6px'}}>
+          {GOVERNMENT_SCHEMES.map(([key,label])=>(
             <label key={key} style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'13px',color:C.textSub,marginBottom:'6px',cursor:'pointer'}}>
               <input type="checkbox" checked={form.schemes.includes(key)} onChange={e=>setForm(f=>({...f,schemes:e.target.checked?[...f.schemes,key]:f.schemes.filter(x=>x!==key)}))}/>
               {label}
             </label>
           ))}
         </div>
+        <input value={form.otherScheme} onChange={e=>setForm(f=>({...f,otherScheme:e.target.value}))} placeholder="Other scheme not listed above (optional)"
+          style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'4px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
+        <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'10px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet.</div>
         <div style={{display:'flex',gap:'8px'}}>
           <button onClick={()=>setCreating(false)} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',fontSize:'13px',cursor:'pointer'}}>Cancel</button>
           <button onClick={handleSubmit} disabled={saving||!form.name.trim()||!form.adminName.trim()||!form.adminEmail.trim()} style={{flex:1,padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?(verifying?'Verifying…':'Creating…'):'Onboard'}</button>
@@ -2190,7 +2270,7 @@ function ClinicsTab() {
       </div>}
 
       {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
-      {!loading&&clinics.map(c => {
+      {!loading&&clinics.filter(c => c.onboarding_status !== 'pending_review').map(c => {
         const daysLeft = daysUntil(c.contract_expiry_date)
         const expiringSoon = daysLeft!=null && daysLeft<=30
         return (
