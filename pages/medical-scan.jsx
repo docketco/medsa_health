@@ -12,16 +12,17 @@ const STORAGE_KEY = 'medsa_medical_scan_professional_session'
 // QR access to a patient's safety data should only ever work for verified
 // medical personnel, which is what this is. One combined sign-in, per your
 // call - picking a track first ("I'm a doctor/nurse" vs "I'm institution
-// staff") before even seeing a name list was friction nobody needs; both
-// populations already live in the same staff_credentials table, so
-// loadStaffList() below queries both at once and tags each row with which
-// kind it is, invisibly to whoever's signing in:
+// staff") before even logging in was friction nobody needs; both
+// populations already live in the same staff_credentials table, and sign
+// in the same way here (institution, then email + password, via the
+// verify_staff_password_by_email RPC, which tags which kind each match
+// is behind the scenes):
 // - Doctor/nurse: the SAME real identity already built for ClinicOps staff
-//   (staff_credentials, real e-PC on file, hashed-password login via the
-//   verify_staff_password RPC) - no second account to create, no new
-//   verification mechanism, since one credentialed real one already exists.
-//   A ClinicOps doctor/nurse's existing ClinicOps login (same medsa_id,
-//   same password) is all they need here too - nothing separate to set up.
+//   (staff_credentials, real e-PC on file, hashed-password login) - no
+//   second account to create, no new verification mechanism, since one
+//   credentialed real one already exists. A ClinicOps doctor/nurse's
+//   existing ClinicOps login (same medsa_id, same password) is all they
+//   need here too - nothing separate to set up.
 // - Contracted institution staff (EMT/ambulance, hospital emergency staff,
 //   or any institution that's signed a direct Medsa scan-access contract -
 //   for hospitals and others who can't/won't run ClinicOps): no public
@@ -81,14 +82,6 @@ export default function MedicalScanPage() {
     if (message) setKickedOutMessage(message)
   }
 
-  // Going back to the name list from a selected name's PIN screen -
-  // selectedStaff/pin/mustChangePassword need clearing, or picking a
-  // different name would skip straight to the wrong person's PIN screen.
-  function handleBackToStaffList() {
-    setSelectedStaff(null); setPin(''); setPinError(null)
-    setMustChangePassword(false); setForcedNewPassword(''); setForcePasswordError(null)
-  }
-
   function handleSignOut() {
     if (medsaId && sessionKind) supabase.from('medical_scan_sessions').delete().eq('medsa_id', medsaId).eq('kind', sessionKind).then(() => {})
     signOutLocally(null)
@@ -118,24 +111,26 @@ export default function MedicalScanPage() {
   // staff are both just "credentialed medical personnel" from the
   // person signing in's point of view; there's no reason to make them
   // pick a track first. Both populations already live in the same
-  // staff_credentials table, so one query brings back everyone eligible
-  // either way (epc_link-backed doctor/nurse, OR institution_source:
-  // 'contracted_institution'), each tagged with which kind it is - that
-  // tag, not a user-picked track, is what decides which session-start
-  // route finishLogin() calls below.
-  // Real gap found live-testing: the combined list below used to show
-  // literally every credentialed person at every clinic and every
-  // contracted institution nationwide, with no way to narrow it to your
-  // own. institutions already carries one real row per clinic (from
-  // /clinic-signup) and per contracted institution (from the Scan
-  // Domains approval flow), and staff_credentials.institution_id already
-  // points to it either way - so picking an institution first, then
-  // only loading that institution's staff, was already there to use.
+  // staff_credentials table, so one RPC (verify_staff_password_by_email)
+  // checks both at once and tags which kind matched - that tag, not a
+  // user-picked track, is what decides which session-start route
+  // finishLogin() calls below.
+  // Institution picked first, same as before - institutions already
+  // carries one real row per clinic (from /clinic-signup) and per
+  // contracted institution (from the Scan Domains approval flow), and
+  // staff_credentials.institution_id already points to it either way, so
+  // this is what scopes the email+password check to just that
+  // institution's own people instead of matching nationwide.
+  // Per your call: email + password instead of finding your name off a
+  // list. staff_credentials.email has no uniqueness constraint (a real
+  // duplicate pair already exists at one institution), so the RPC tries
+  // the password against every eligible match for that institution+email
+  // rather than guessing - see its definition for the exact logic.
   const [institutionQuery, setInstitutionQuery] = useState('')
   const [institutionResults, setInstitutionResults] = useState(null)
   const [selectedInstitution, setSelectedInstitution] = useState(null)
-  const [staffList, setStaffList] = useState(null)
   const [selectedStaff, setSelectedStaff] = useState(null)
+  const [loginEmail, setLoginEmail] = useState('')
   const [pin, setPin] = useState('')
   const [pinError, setPinError] = useState(null)
   const [checkingPin, setCheckingPin] = useState(false)
@@ -153,39 +148,42 @@ export default function MedicalScanPage() {
   }, [institutionQuery])
 
   function handleChangeInstitution() {
-    setSelectedInstitution(null); setStaffList(null); setSelectedStaff(null)
+    setSelectedInstitution(null); setSelectedStaff(null)
     setInstitutionQuery(''); setInstitutionResults(null)
+    setLoginEmail(''); setPin(''); setPinError(null)
   }
 
-  async function loadStaffList() {
-    const { data } = await supabase.from('staff_credentials')
-      .select('medsa_id, full_name, role, is_nurse, epc_link, status, institution_source')
-      .eq('status', 'active').eq('institution_id', selectedInstitution.id)
-    const combined = (data || [])
-      .filter(s => ((EPC_ROLES.includes(s.role) || s.is_nurse) && s.epc_link) || s.institution_source === 'contracted_institution')
-      .map(s => ({ ...s, _kind: s.institution_source === 'contracted_institution' ? 'institution_staff' : 'professional' }))
-    setStaffList(combined)
-  }
-  useEffect(() => { if (!restoring && !token && selectedInstitution) loadStaffList() }, [restoring, token, selectedInstitution])
-
+  // Real gap found live-testing: staff_credentials.email has no unique
+  // constraint - at least one institution already has two different
+  // active accounts sharing the same email. So this can't just trust
+  // "email matched" to pick the right person; it tries the password
+  // against every eligible account at this institution with that email
+  // (verify_staff_password_by_email does this server-side) and signs in
+  // as whichever one it actually matches - same security property as
+  // before (you still need the real password), just no longer ambiguous.
   async function handlePinConfirm() {
-    if (!selectedStaff || !pin) return
+    if (!loginEmail.trim() || !pin) return
     setCheckingPin(true); setPinError(null)
-    const { data: ok } = await supabase.rpc('verify_staff_password', { p_medsa_id: selectedStaff.medsa_id, p_password: pin })
-    if (!ok) { setCheckingPin(false); setPinError("That PIN doesn't match."); return }
+    const { data: rows } = await supabase.rpc('verify_staff_password_by_email', {
+      p_institution_id: selectedInstitution.id, p_email: loginEmail.trim(), p_password: pin,
+    })
+    const match = rows && rows[0]
+    if (!match) { setCheckingPin(false); setPinError("That email and password don't match - check both and try again.") ; return }
+    const staff = { medsa_id: match.medsa_id, full_name: match.full_name, _kind: match.institution_source === 'contracted_institution' ? 'institution_staff' : 'professional' }
+    setSelectedStaff(staff)
     // Same forced-change-on-first-login gap closed in ClinicOps's own
     // StaffLogin, reused here since this is the SAME staff_credentials
     // account - a bulk-imported temp password must not keep working
     // indefinitely just because this is a different app's login screen.
-    const { data: credRow } = await supabase.from('staff_credentials').select('must_change_password').eq('medsa_id', selectedStaff.medsa_id).maybeSingle()
-    if (credRow?.must_change_password) { setCheckingPin(false); setMustChangePassword(true); return }
-    await finishLogin()
+    if (match.must_change_password) { setCheckingPin(false); setMustChangePassword(true); return }
+    await finishLogin(staff)
   }
 
-  async function finishLogin() {
-    const isInstitution = selectedStaff._kind === 'institution_staff'
+  async function finishLogin(staff) {
+    const who = staff || selectedStaff
+    const isInstitution = who._kind === 'institution_staff'
     const res = await fetch(isInstitution ? '/api/medical_scan/start_institution_staff_session' : '/api/medical_scan/start_professional_session', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ medsaId: selectedStaff.medsa_id }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ medsaId: who.medsa_id }),
     })
     const data = await res.json()
     setCheckingPin(false)
@@ -262,19 +260,8 @@ export default function MedicalScanPage() {
 
         {!token && selectedInstitution && (
           <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
-            <div onClick={selectedStaff ? handleBackToStaffList : handleChangeInstitution} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← {selectedStaff ? 'Back' : `Not ${selectedInstitution.name}?`}</div>
-            {!selectedStaff ? (
-              <>
-                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Find your name at {selectedInstitution.name}</div>
-                {staffList === null && <div style={{ fontSize: '12px', color: C.textMuted }}>Loading…</div>}
-                {staffList && staffList.length === 0 && <div style={{ fontSize: '12px', color: C.textMuted }}>No credentialed personnel found yet - a doctor/nurse needs a real e-PC on file, or ask whoever manages your institution's Medsa login to import you.</div>}
-                {staffList && staffList.map(s => (
-                  <div key={s.medsa_id} onClick={() => setSelectedStaff(s)} style={{ padding: '10px 0', borderBottom: `0.5px solid ${C.border}`, cursor: 'pointer', fontSize: '13px' }}>
-                    {s.full_name} <span style={{ color: C.textMuted, fontSize: '11px' }}>({s._kind === 'professional' ? (s.role === 'doctor' ? 'Doctor' : 'Nurse') : s.role})</span>
-                  </div>
-                ))}
-              </>
-            ) : mustChangePassword ? (
+            {!mustChangePassword && <div onClick={handleChangeInstitution} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer', marginBottom: '12px' }}>← Not {selectedInstitution.name}?</div>}
+            {mustChangePassword ? (
               <>
                 <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Choose your own password</div>
                 <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>This account is still using its one-time temporary password - set a real one to continue.</div>
@@ -286,10 +273,11 @@ export default function MedicalScanPage() {
               </>
             ) : (
               <>
-                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>{selectedStaff.full_name} - enter your PIN</div>
-                <input type="password" value={pin} onChange={e => { setPin(e.target.value); setPinError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !checkingPin && pin) handlePinConfirm() }} placeholder="PIN" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>Sign in at {selectedInstitution.name}</div>
+                <input type="email" value={loginEmail} onChange={e => { setLoginEmail(e.target.value); setPinError(null) }} placeholder="Email" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input type="password" value={pin} onChange={e => { setPin(e.target.value); setPinError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !checkingPin && loginEmail.trim() && pin) handlePinConfirm() }} placeholder="Password" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
                 {pinError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{pinError}</div>}
-                <button onClick={handlePinConfirm} disabled={checkingPin || !pin} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{checkingPin ? 'Checking…' : 'Sign in'}</button>
+                <button onClick={handlePinConfirm} disabled={checkingPin || !loginEmail.trim() || !pin} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{checkingPin ? 'Checking…' : 'Sign in'}</button>
               </>
             )}
           </div>
