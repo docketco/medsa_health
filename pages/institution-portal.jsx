@@ -15,6 +15,7 @@
 import { useState, useEffect } from 'react'
 import C from '../components/shared/colours'
 import MedsaLogo from '../components/shared/MedsaLogo'
+import { STAFF_CSV_TEMPLATE } from '../lib/staffCsvTemplate'
 
 const STORAGE_KEY = 'medsa_institution_portal_session'
 
@@ -224,7 +225,8 @@ export default function InstitutionPortalPage() {
             <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px', marginBottom: '16px' }}>
               <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '8px' }}>Onboard staff</div>
               <div style={{ fontSize: '11px', color: C.amber, marginBottom: '8px' }}>Before importing, have each staff member's full name, email, and license/registration number ready - gather these first so you only have to do this once.</div>
-              <div style={{ fontSize: '11px', color: C.textMuted, marginBottom: '10px' }}>CSV needs full_name and license_number per row (email is optional - used for a reset-password notice; a row with no license/registration number is skipped, not imported). role is a free-text label for their position (e.g. "Nurse", "Paramedic", "Security") - it's shown alongside their name whenever they access a record on scan, but doesn't change what they can see; everyone imported functions the same way. Everyone imported gets their own real, hashed, random one-time temporary password, shown below after import, and must set their own before using the scanner.</div>
+              <div style={{ fontSize: '11px', color: C.textMuted, marginBottom: '6px' }}>CSV needs full_name and license_number per row (email is optional - used for a reset-password notice; a row with no license/registration number is skipped, not imported). role is a free-text label for their position (e.g. "Nurse", "Paramedic", "Security") - it's shown alongside their name whenever they access a record on scan, but doesn't change what they can see; everyone imported functions the same way. Everyone imported gets their own real, hashed, random one-time temporary password, shown below after import, and must set their own before using the scanner.</div>
+              <a href={`data:text/csv;charset=utf-8,${encodeURIComponent(STAFF_CSV_TEMPLATE)}`} download="medsa_staff_import_template.csv" style={{ fontSize: '11px', color: C.accent || '#2f5dd6', marginBottom: '10px', display: 'inline-block' }}>Download a blank CSV template with these columns</a>
               <label style={{ display: 'inline-block', fontSize: '12px', fontWeight: 600, padding: '9px 16px', borderRadius: '10px', cursor: 'pointer', background: C.beige, color: C.textSub }}>
                 {'\u2191'} Bulk import staff CSV
                 <input type="file" accept=".csv" onChange={handleCSVFile} style={{ display: 'none' }} disabled={importing} />
