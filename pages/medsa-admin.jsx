@@ -1594,7 +1594,7 @@ function ScanDomainsTab() {
   const [domains, setDomains] = useState([])
   const [accounts, setAccounts] = useState([])
   const [loading, setLoading] = useState(true)
-  const [form, setForm] = useState({ domain:'', institutionName:'', verifiedBy:'', expiryDate:'' })
+  const [form, setForm] = useState({ institutionName:'', verifiedBy:'', expiryDate:'' })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
   const [creatingLoginFor, setCreatingLoginFor] = useState(null)
@@ -1698,14 +1698,13 @@ function ScanDomainsTab() {
   }
 
   async function handleAdd() {
-    // Per your call on the self-serve side: domain was never actually
-    // load-bearing for access (that's per-named-staff via institution_accounts
-    // + staff_credentials, not domain-matching) - the only two rows that
-    // still rely on it are the pre-seeded fd.gov.hk/ha.org.hk (Thread X's
-    // old email-domain-OTP path). Requiring it here too for every brand-new
-    // manual addition made the same false promise the self-serve form did,
-    // so it's optional here now too.
-    const domain = form.domain.trim().toLowerCase().replace(/^@/,'') || null
+    // Per your call: domain was never actually load-bearing for access
+    // (that's per-named-staff via institution_accounts + staff_credentials,
+    // not domain-matching) - the only two rows that still have one are the
+    // pre-seeded fd.gov.hk/ha.org.hk (Thread X's old email-domain-OTP
+    // path, untouched). Dropped the field here entirely now, same as the
+    // self-serve form - not just made optional, since there's no reason
+    // to ever collect one for a brand-new addition going forward.
     if (!form.institutionName.trim() || !form.verifiedBy.trim()) {
       setError('Institution name and who verified the contract are both required.')
       return
@@ -1713,12 +1712,12 @@ function ScanDomainsTab() {
     setSaving(true)
     setError(null)
     const { error: insErr } = await supabase.from('contracted_scan_domains').insert({
-      domain, institution_name: form.institutionName.trim(), contract_verified_by: form.verifiedBy.trim(),
+      domain: null, institution_name: form.institutionName.trim(), contract_verified_by: form.verifiedBy.trim(),
       contract_expiry_date: form.expiryDate || null, active: true,
     })
     setSaving(false)
     if (insErr) { setError(insErr.message); return }
-    setForm({ domain:'', institutionName:'', verifiedBy:'', expiryDate:'' })
+    setForm({ institutionName:'', verifiedBy:'', expiryDate:'' })
     load()
   }
 
@@ -1735,11 +1734,10 @@ function ScanDomainsTab() {
   return (
     <div>
       <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
-        Add a domain only once the institution has actually signed a scan-access contract. Once added, create the institution's one self-serve login below - hand that to their own HR/ops contact so they can bulk-import and offboard their own staff for /medical-scan at /institution-portal, the same CSV-temp-password mechanism ClinicOps uses for doctors/nurses.
+        Add an institution only once it has actually signed a scan-access contract. Once added, create the institution's one self-serve login below - hand that to their own HR/ops contact so they can bulk-import and offboard their own staff for /medical-scan at /institution-portal, the same CSV-temp-password mechanism ClinicOps uses for doctors/nurses. No domain is collected any more (per your call - it never gated access; that's per-named-staff, not domain-matching).
       </div>
       <div style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'14px',marginBottom:'20px'}}>
-        <div style={{fontSize:'13px',fontWeight:600,marginBottom:'10px'}}>Add a contracted domain</div>
-        <input value={form.domain} onChange={e=>setForm({...form,domain:e.target.value})} placeholder="institution.org.hk (optional - doesn't gate access, just a reference)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
+        <div style={{fontSize:'13px',fontWeight:600,marginBottom:'10px'}}>Add a contracted institution</div>
         <input value={form.institutionName} onChange={e=>setForm({...form,institutionName:e.target.value})} placeholder="Institution name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
         <input value={form.verifiedBy} onChange={e=>setForm({...form,verifiedBy:e.target.value})} placeholder="Your name (who verified the signed contract)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
         <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Contract expiry (optional)</div>
