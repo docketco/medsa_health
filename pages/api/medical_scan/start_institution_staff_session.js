@@ -32,12 +32,17 @@ export default async function handler(req, res) {
 
   const token = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
   const expiresAt = new Date(Date.now() + REMEMBER_DAYS * 24 * 60 * 60 * 1000).toISOString()
+  // Per your call: everyone imported functions the same (same scan
+  // access), but who exactly looked at a record and in what capacity
+  // should always be visible - name AND position, not name alone - both
+  // on the "Verified as..." screen and in medical_scan_access_log.
+  const verifiedLabel = staff.role ? `${staff.full_name} - ${staff.role}` : staff.full_name
 
   await supabase.from('medical_scan_sessions').delete().eq('medsa_id', staff.medsa_id).eq('kind', 'institution_staff')
   const { error: insErr } = await supabase.from('medical_scan_sessions').insert({
-    token, kind: 'institution_staff', verified_label: staff.full_name, medsa_id: staff.medsa_id, expires_at: expiresAt,
+    token, kind: 'institution_staff', verified_label: verifiedLabel, medsa_id: staff.medsa_id, expires_at: expiresAt,
   })
   if (insErr) return res.status(500).json({ status: 'ERROR', message: 'Could not start a session - try again.' })
 
-  return res.status(200).json({ status: 'OK', token, verifiedLabel: staff.full_name, medsaId: staff.medsa_id, expiresAt })
+  return res.status(200).json({ status: 'OK', token, verifiedLabel, medsaId: staff.medsa_id, expiresAt })
 }

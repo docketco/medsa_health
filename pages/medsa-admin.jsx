@@ -1594,9 +1594,6 @@ function ScanDomainsTab() {
   const [domains, setDomains] = useState([])
   const [accounts, setAccounts] = useState([])
   const [loading, setLoading] = useState(true)
-  const [form, setForm] = useState({ institutionName:'', verifiedBy:'', expiryDate:'' })
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState(null)
   const [creatingLoginFor, setCreatingLoginFor] = useState(null)
   const [newLoginId, setNewLoginId] = useState('')
   const [newLoginResult, setNewLoginResult] = useState(null)
@@ -1697,30 +1694,6 @@ function ScanDomainsTab() {
     load()
   }
 
-  async function handleAdd() {
-    // Per your call: domain was never actually load-bearing for access
-    // (that's per-named-staff via institution_accounts + staff_credentials,
-    // not domain-matching) - the only two rows that still have one are the
-    // pre-seeded fd.gov.hk/ha.org.hk (Thread X's old email-domain-OTP
-    // path, untouched). Dropped the field here entirely now, same as the
-    // self-serve form - not just made optional, since there's no reason
-    // to ever collect one for a brand-new addition going forward.
-    if (!form.institutionName.trim() || !form.verifiedBy.trim()) {
-      setError('Institution name and who verified the contract are both required.')
-      return
-    }
-    setSaving(true)
-    setError(null)
-    const { error: insErr } = await supabase.from('contracted_scan_domains').insert({
-      domain: null, institution_name: form.institutionName.trim(), contract_verified_by: form.verifiedBy.trim(),
-      contract_expiry_date: form.expiryDate || null, active: true,
-    })
-    setSaving(false)
-    if (insErr) { setError(insErr.message); return }
-    setForm({ institutionName:'', verifiedBy:'', expiryDate:'' })
-    load()
-  }
-
   async function toggleActive(d) {
     await supabase.from('contracted_scan_domains').update({ active: !d.active }).eq('id', d.id)
     load()
@@ -1734,16 +1707,7 @@ function ScanDomainsTab() {
   return (
     <div>
       <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
-        Add an institution only once it has actually signed a scan-access contract. Once added, create the institution's one self-serve login below - hand that to their own HR/ops contact so they can bulk-import and offboard their own staff for /medical-scan at /institution-portal, the same CSV-temp-password mechanism ClinicOps uses for doctors/nurses. No domain is collected any more (per your call - it never gated access; that's per-named-staff, not domain-matching).
-      </div>
-      <div style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'14px',marginBottom:'20px'}}>
-        <div style={{fontSize:'13px',fontWeight:600,marginBottom:'10px'}}>Add a contracted institution</div>
-        <input value={form.institutionName} onChange={e=>setForm({...form,institutionName:e.target.value})} placeholder="Institution name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
-        <input value={form.verifiedBy} onChange={e=>setForm({...form,verifiedBy:e.target.value})} placeholder="Your name (who verified the signed contract)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'8px'}}/>
-        <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Contract expiry (optional)</div>
-        <input value={form.expiryDate} onChange={e=>setForm({...form,expiryDate:e.target.value})} type="date" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',boxSizing:'border-box',marginBottom:'10px'}}/>
-        {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px'}}>{error}</div>}
-        <button onClick={handleAdd} disabled={saving} style={{width:'100%',padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontWeight:600,fontSize:'13px',cursor:'pointer'}}>{saving?'Adding…':'Add domain'}</button>
+        An institution only gets added here by actually going through the real flow: they file a request at /institution-signup, and an admin reviews the signed contract and Approves below. That's the one path - there's no separate manual &ldquo;add it yourself&rdquo; form any more, since it never followed the same review and only caused confusion.
       </div>
 
       {!loading&&domains.filter(d=>d.request_status==='pending').length>0&&<>
