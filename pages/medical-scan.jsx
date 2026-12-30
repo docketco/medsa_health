@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase'
 import { extractScannedToken } from '../lib/scannedPatientCode'
 import C from '../components/shared/colours'
 import QrScanner from '../components/QrScanner'
+import { postJSON } from '../lib/apiFetch'
 
 const STORAGE_KEY = 'medsa_medical_scan_professional_session'
 
@@ -182,10 +183,7 @@ export default function MedicalScanPage() {
   async function finishLogin(staff) {
     const who = staff || selectedStaff
     const isInstitution = who._kind === 'institution_staff'
-    const res = await fetch(isInstitution ? '/api/medical_scan/start_institution_staff_session' : '/api/medical_scan/start_professional_session', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ medsaId: who.medsa_id }),
-    })
-    const data = await res.json()
+    const data = await postJSON(isInstitution ? '/api/medical_scan/start_institution_staff_session' : '/api/medical_scan/start_professional_session', { medsaId: who.medsa_id })
     setCheckingPin(false)
     if (data.status !== 'OK') { setPinError(data.message || 'Could not verify eligibility.'); return }
     const kind = isInstitution ? 'institution_staff' : 'professional'
@@ -209,11 +207,7 @@ export default function MedicalScanPage() {
     // (set_staff_scan_password only ever writes once, same one-time-
     // onboarding guard as its ClinicOps counterpart, so a real reset
     // needs this server leg rather than a direct client RPC).
-    const res = await fetch('/api/staff/force_change_scan_password', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ medsaId: selectedStaff.medsa_id, oldPassword: pin, newPassword: forcedNewPassword }),
-    })
-    const data = await res.json()
+    const data = await postJSON('/api/staff/force_change_scan_password', { medsaId: selectedStaff.medsa_id, oldPassword: pin, newPassword: forcedNewPassword })
     if (data.status !== 'OK') { setForcingPasswordChange(false); setForcePasswordError(data.message || 'Could not set your new password - try a stronger one.'); return }
     setForcingPasswordChange(false); setForcedNewPassword(''); setForcedConfirmPassword(''); setMustChangePassword(false); setCheckingPin(true)
     await finishLogin()

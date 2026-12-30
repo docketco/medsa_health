@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase'
 import { resolveScannedPatient } from '../lib/scannedPatientCode'
 import C from '../components/shared/colours'
 import QrScanner from '../components/QrScanner'
+import { postJSON } from '../lib/apiFetch'
 
 // medsa.health/share - public, no Medsa login required (that's the whole
 // point - it's for a clinic that ISN'T on Medsa). For a non-Medsa clinic
@@ -111,11 +112,7 @@ export default function SharePage() {
     const stored = loadStoredSession()
     if (!stored) { setStage('start'); return }
     ;(async () => {
-      const res = await fetch('/api/cds/clinic_account', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'session_check', ...stored }),
-      })
-      const result = await res.json()
+      const result = await postJSON('/api/cds/clinic_account', { action: 'session_check', ...stored })
       if (result.status === 'OK') {
         setLoginIdentifier(stored.loginIdentifier)
         setClinicSession({ loginIdentifier: stored.loginIdentifier, verifiedClinicId: result.verifiedClinicId, reverifyDueAt: result.reverifyDueAt })
@@ -123,6 +120,12 @@ export default function SharePage() {
         setStage(result.mustResetPassword ? 'force_reset_password' : 'choose')
       } else if (result.status === 'REVERIFY_REQUIRED') {
         await startStepUp(stored.loginIdentifier, result.verifiedClinicId, 'reverify')
+      } else if (result.transient) {
+        // Couldn't reach the server to confirm this stored session either
+        // way (edge hiccup, not the server saying the session is invalid) -
+        // leave it in storage and just show the entry screen rather than
+        // wiping a possibly-still-valid login over a transient failure.
+        setStage('start')
       } else {
         clearStoredSession()
         setStage(result.reason === 'logged_in_elsewhere' ? 'logged_out_notice' : 'start')
@@ -134,11 +137,7 @@ export default function SharePage() {
     setLoginIdentifier(identifier)
     setVerificationResult({ id: verifiedClinicId })
     setOtpPurpose(purpose)
-    const chRes = await fetch('/api/cds/send_clinic_otp', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ verifiedClinicId, action: 'list_channels' }),
-    })
-    const chResult = await chRes.json()
+    const chResult = await postJSON('/api/cds/send_clinic_otp', { verifiedClinicId, action: 'list_channels' })
     if (!chResult.channels?.length) {
       setError("Could not reach this clinic's registry contact to confirm it's you - contact Medsa for help.")
       setStage('error')
@@ -156,16 +155,8 @@ export default function SharePage() {
     if (!clinicRegNumber.trim() && !businessRegNumber.trim()) { setGateError('At least one real registration number (ORPHF or Business Registration) is required to verify eligibility.'); return }
     setGateError(null)
     setVerifying(true)
-    try {
-      const res = await fetch('/api/cds/verify_clinic_credentials', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ businessRegistrationNumber: businessRegNumber, orphfCode: clinicRegNumber }),
-      })
-      const result = await res.json()
-      await afterVerification(result)
-    } catch (e) {
-      await afterVerification({ status: 'ERROR', message: 'Could not reach the verification service.' })
-    }
+    const result = await postJSON('/api/cds/verify_clinic_credentials', { businessRegistrationNumber: businessRegNumber, orphfCode: clinicRegNumber })
+    await afterVerification(result)
   }
 
   async function afterVerification(result) {
@@ -189,11 +180,7 @@ export default function SharePage() {
     // Every signup OTP below is the real, mandatory first step toward an
     // account - never skipped.
     if (result.id) {
-      const chRes = await fetch('/api/cds/send_clinic_otp', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ verifiedClinicId: result.id, action: 'list_channels' }),
-      })
-      const chResult = await chRes.json()
+      const chResult = await postJSON('/api/cds/send_clinic_otp', { verifiedClinicId: result.id, action: 'list_channels' })
       if (chResult.channels?.length > 0) {
         setOtpPurpose('signup')
         setOtpChannels(chResult.channels)
@@ -218,11 +205,7 @@ export default function SharePage() {
       setManualSubmitError('Clinic name, phone, address, and email are all required.'); return
     }
     setManualSubmitting(true); setManualSubmitError(null)
-    const res = await fetch('/api/cds/submit_clinic_verification_request', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ clinicName: f.clinicName, phone: f.phone, address: f.address, email: f.email }),
-    })
-    const result = await res.json()
+    const result = await postJSON('/api/cds/submit_clinic_verification_request', { clinicName: f.clinicName, phone: f.phone, address: f.address, email: f.email })
     setManualSubmitting(false)
     if (result.status !== 'SUBMITTED') { setManualSubmitError(result.message || 'Could not submit - please try again.'); return }
     setStage('manual_request_done')
@@ -230,11 +213,7 @@ export default function SharePage() {
 
   async function handleChooseChannel(channel) {
     setOtpSending(true)
-    const res = await fetch('/api/cds/send_clinic_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ verifiedClinicId: verificationResult.id, action: 'send', channel }),
-    })
-    const result = await res.json()
+    const result = await postJSON('/api/cds/send_clinic_otp', { verifiedClinicId: verificationResult.id, action: 'send', channel })
     setOtpState(result)
     setOtpSending(false)
     if (result.status === 'SENT') setStage('otp_challenge')
@@ -243,11 +222,7 @@ export default function SharePage() {
   async function handleOtpVerify() {
     if (otpCode.trim().length < 6) return
     setOtpVerifying(true)
-    const res = await fetch('/api/cds/verify_clinic_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ verifiedClinicId: verificationResult.id, code: otpCode }),
-    })
-    const result = await res.json()
+    const result = await postJSON('/api/cds/verify_clinic_otp', { verifiedClinicId: verificationResult.id, code: otpCode })
     setOtpVerifyResult(result)
     setOtpVerifying(false)
     if (result.status !== 'VERIFIED') return
@@ -256,11 +231,7 @@ export default function SharePage() {
     if (otpPurpose === 'signup') { setStage('create_password'); return }
 
     if (otpPurpose === 'login' || otpPurpose === 'reverify') {
-      const finRes = await fetch('/api/cds/clinic_account', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ action: otpPurpose === 'login' ? 'login_finalize' : 'reverify_finalize', loginIdentifier, verifiedClinicId: verificationResult.id }),
-      })
-      const finResult = await finRes.json()
+      const finResult = await postJSON('/api/cds/clinic_account', { action: otpPurpose === 'login' ? 'login_finalize' : 'reverify_finalize', loginIdentifier, verifiedClinicId: verificationResult.id })
       if (finResult.status !== 'LOGGED_IN') { setError(finResult.message || 'Could not finish logging in.'); setStage('error'); return }
       storeSession(loginIdentifier, finResult.sessionToken)
       setClinicSession({ loginIdentifier, verifiedClinicId: verificationResult.id })
@@ -284,11 +255,7 @@ export default function SharePage() {
     const stored = loadStoredSession()
     if (!stored) { setResetPasswordError('Your session has expired - please log in again.'); return }
     setResettingPassword(true); setResetPasswordError(null)
-    const res = await fetch('/api/cds/clinic_account', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ action: 'reset_password', ...stored, newPassword }),
-    })
-    const result = await res.json()
+    const result = await postJSON('/api/cds/clinic_account', { action: 'reset_password', ...stored, newPassword })
     setResettingPassword(false)
     if (result.status !== 'OK') { setResetPasswordError(result.message || 'Could not set your new password.'); return }
     setStage('choose')
@@ -297,11 +264,7 @@ export default function SharePage() {
   async function handleLoginSubmit() {
     if (!loginIdentifier.trim() || !loginPassword) { setLoginError('Email/phone and password are required.'); return }
     setLoginError(null); setLoggingIn(true)
-    const res = await fetch('/api/cds/clinic_account', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ action: 'login_password', loginIdentifier, password: loginPassword }),
-    })
-    const result = await res.json()
+    const result = await postJSON('/api/cds/clinic_account', { action: 'login_password', loginIdentifier, password: loginPassword })
     setLoggingIn(false)
     if (result.status !== 'PASSWORD_OK') { setLoginError(result.message || 'Could not log in.'); return }
     setVerificationResult({ id: result.verifiedClinicId, ...result.clinic })
@@ -312,14 +275,10 @@ export default function SharePage() {
     if (!loginIdentifier.trim() || !createPassword) { setCreateAccountError('Email/phone and password are required.'); return }
     if (createPassword !== confirmPassword) { setCreateAccountError('Passwords do not match.'); return }
     setCreatingAccount(true); setCreateAccountError(null)
-    const res = await fetch('/api/cds/clinic_account', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({
-        action: 'signup', verifiedClinicId: verificationResult.id, loginIdentifier,
-        loginChannel: loginIdentifier.includes('@') ? 'email' : 'phone', password: createPassword,
-      }),
+    const result = await postJSON('/api/cds/clinic_account', {
+      action: 'signup', verifiedClinicId: verificationResult.id, loginIdentifier,
+      loginChannel: loginIdentifier.includes('@') ? 'email' : 'phone', password: createPassword,
     })
-    const result = await res.json()
     setCreatingAccount(false)
     if (result.status !== 'CREATED') { setCreateAccountError(result.message || 'Could not create the account.'); return }
     storeSession(result.loginIdentifier, result.sessionToken)
@@ -330,7 +289,7 @@ export default function SharePage() {
 
   async function handleLogout() {
     const stored = loadStoredSession()
-    if (stored) await fetch('/api/cds/clinic_account', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action: 'logout', ...stored }) }).catch(()=>{})
+    if (stored) await postJSON('/api/cds/clinic_account', { action: 'logout', ...stored })
     clearStoredSession()
     setClinicSession(null)
     setStage('start')
@@ -343,10 +302,10 @@ export default function SharePage() {
     if (!clinicSession) return true
     const stored = loadStoredSession()
     if (!stored) { setStage('logged_out_notice'); return false }
-    const res = await fetch('/api/cds/clinic_account', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action: 'session_check', ...stored }) })
-    const result = await res.json()
+    const result = await postJSON('/api/cds/clinic_account', { action: 'session_check', ...stored })
     if (result.status === 'OK') return true
     if (result.status === 'REVERIFY_REQUIRED') { await startStepUp(stored.loginIdentifier, result.verifiedClinicId, 'reverify'); return false }
+    if (result.transient) { setError(result.message || 'Could not reach the server - try again.'); setStage('error'); return false }
     clearStoredSession(); setClinicSession(null)
     setStage(result.reason === 'logged_in_elsewhere' ? 'logged_out_notice' : 'start')
     return false
