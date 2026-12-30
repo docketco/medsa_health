@@ -318,11 +318,36 @@ function queuePosition(q) {
 // discovering it was previously local to InventoryScreen only, making it
 // inaccessible to the new bulk staff import (a different component)
 // that also needs real CSV parsing.
+//
+// Splits on commas outside quotes, honoring "" as an escaped quote. The
+// previous version matched fields with a regex requiring 1+ non-comma
+// characters, which silently dropped empty fields instead of emitting ''
+// - every blank cell (e.g. an unset date_of_birth) shifted every later
+// column in that row one position left, so a later column's real value
+// (e.g. sex "F") landed under an earlier header (e.g. registration_expiry)
+// and failed the DB insert with a type mismatch instead of just saving ''.
+function parseCSVLine(line) {
+  const values = []
+  let cur = '', inQuotes = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (inQuotes) {
+      if (ch === '"') { if (line[i+1] === '"') { cur += '"'; i++ } else inQuotes = false }
+      else cur += ch
+    } else {
+      if (ch === '"') inQuotes = true
+      else if (ch === ',') { values.push(cur); cur = '' }
+      else cur += ch
+    }
+  }
+  values.push(cur)
+  return values.map(v=>v.trim())
+}
 function parseCSV(text) {
   const lines = text.trim().split('\n')
-  const headers = lines[0].split(',').map(h=>h.trim())
+  const headers = parseCSVLine(lines[0])
   return lines.slice(1).filter(l=>l.trim()).map(line=>{
-    const values = (line.match(/(".*?"|[^",]+)(?=,|$)/g)||[]).map(v=>v.trim().replace(/^"|"$/g,''))
+    const values = parseCSVLine(line)
     const row = {}
     headers.forEach((h,i)=>row[h]=values[i]||'')
     return row
