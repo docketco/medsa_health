@@ -2079,6 +2079,15 @@ function ClinicsTab() {
   const [form, setForm] = useState({ name:'', medicineType:'western', businessRegNumber:'', orphfCode:'', phone:'', address:'', adminName:'', adminEmail:'', contractExpiryDate:'', schemes:[], otherScheme:'' })
   const [renewingId, setRenewingId] = useState(null)
   const [renewDate, setRenewDate] = useState('')
+  // Real gap found live-testing: nothing stopped onboarding a second
+  // clinic with the exact same name as one that already exists - the
+  // ClinicOps login picker then shows two identical entries with no way
+  // to tell them apart, and whichever one the practice manager happens
+  // to pick might not be the one their actual credentials live on. Not
+  // a hard block (two real, unrelated clinics can legitimately share a
+  // common name) - just a confirmation step so this only ever happens
+  // on purpose.
+  const [dupNameWarning, setDupNameWarning] = useState(null)
 
   // Backup/safety-net per your call - a clinic's own practice manager is
   // the normal way to offboard their staff (ClinicOpsApp's own Offboard
@@ -2263,8 +2272,13 @@ function ClinicsTab() {
   }
   useEffect(() => { load() }, [])
 
-  async function handleSubmit() {
+  async function handleSubmit(confirmedDuplicate) {
     if (!form.name.trim() || !form.adminName.trim() || !form.adminEmail.trim()) return
+    if (!confirmedDuplicate) {
+      const { data: existing } = await supabase.from('institutions').select('id').ilike('name', form.name.trim()).limit(1)
+      if (existing && existing.length > 0) { setDupNameWarning(form.name.trim()); return }
+    }
+    setDupNameWarning(null)
     setSaving(true)
     setResult(null)
     let verification = { status: 'unchecked' }
@@ -2352,6 +2366,8 @@ function ClinicsTab() {
             <div style={{fontSize:'12px',color:C.textSub}}>{inst.created_by_name} · {inst.created_by_email}</div>
             <div style={{fontSize:'12px',color:C.textSub}}>{inst.address||'No address on file'}{inst.phone?` · ${inst.phone}`:''}</div>
             <div style={{fontSize:'11px',marginTop:'4px',color:inst.verification_status==='verified'?C.green:C.amber}}>{inst.verification_status==='verified'?'✓ BR/ORPHF matched a real registry':inst.verification_status||'Unchecked'}</div>
+            {clinics.some(c=>c.id!==inst.id&&c.name.trim().toLowerCase()===inst.name.trim().toLowerCase())&&
+              <div style={{fontSize:'11px',marginTop:'4px',color:C.amber}}>⚠ Another clinic already named "{inst.name}" exists - the sign-in screen can't tell them apart, so double check this isn't a duplicate before approving.</div>}
             {expandedSignupId===inst.id ? (
               <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.amber}`,paddingTop:'10px'}}>
                 <input value={signupVerifiedBy} onChange={e=>setSignupVerifiedBy(e.target.value)} placeholder="Your name (confirming you checked the signed contract)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px'}}/>
@@ -2389,7 +2405,7 @@ function ClinicsTab() {
       {creating&&<div style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'12px',padding:'20px',marginBottom:'20px'}}>
         <div style={{fontSize:'15px',fontWeight:600,marginBottom:'14px'}}>New clinic</div>
         {[['name','Clinic name'],['businessRegNumber','Business Registration Number'],['orphfCode','ORPHF licence/exemption code'],['phone','Clinic phone'],['address','Clinic address'],['adminName','Practice manager full name'],['adminEmail','Practice manager email']].map(([field,ph]) => (
-          <input key={field} value={form[field]} onChange={e=>setForm(f=>({...f,[field]:e.target.value}))} placeholder={ph}
+          <input key={field} value={form[field]} onChange={e=>{setForm(f=>({...f,[field]:e.target.value})); if (field==='name') setDupNameWarning(null)}} placeholder={ph}
             style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
         ))}
         <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Contract expiry date</div>
@@ -2406,10 +2422,11 @@ function ClinicsTab() {
         </div>
         <input value={form.otherScheme} onChange={e=>setForm(f=>({...f,otherScheme:e.target.value}))} placeholder="Other scheme not listed above (optional)"
           style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'4px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
-        <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'10px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet.</div>
+        <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'10px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet. Nothing checks that a clinic is actually enrolled in whatever it ticks (or types into "Other") - purely self-declared until real per-scheme verification exists.</div>
+        {dupNameWarning&&<div style={{background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'8px',padding:'10px 12px',marginBottom:'10px',fontSize:'12px',color:C.amber,lineHeight:1.5}}>⚠ A clinic named "{dupNameWarning}" already exists. The sign-in screen can't tell two same-named clinics apart, so whoever logs in might land on the wrong one. Only continue if this is genuinely a second, different clinic.</div>}
         <div style={{display:'flex',gap:'8px'}}>
-          <button onClick={()=>setCreating(false)} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',fontSize:'13px',cursor:'pointer'}}>Cancel</button>
-          <button onClick={handleSubmit} disabled={saving||!form.name.trim()||!form.adminName.trim()||!form.adminEmail.trim()} style={{flex:1,padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?(verifying?'Verifying…':'Creating…'):'Onboard'}</button>
+          <button onClick={()=>{setCreating(false);setDupNameWarning(null)}} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',fontSize:'13px',cursor:'pointer'}}>Cancel</button>
+          <button onClick={()=>handleSubmit(!!dupNameWarning)} disabled={saving||!form.name.trim()||!form.adminName.trim()||!form.adminEmail.trim()} style={{flex:1,padding:'10px',background:dupNameWarning?C.amber:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?(verifying?'Verifying…':'Creating…'):dupNameWarning?'Yes, create anyway':'Onboard'}</button>
         </div>
       </div>}
 

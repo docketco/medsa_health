@@ -5,12 +5,21 @@
 // by the institution's own self-serve login (see
 // pages/api/institution/staff.js) - same posture as
 // start_professional_session.js (client already called
-// supabase.rpc('verify_staff_password') directly; this re-checks
-// eligibility server-side with the service role and mints the session
-// token that actually gates lookup_patient.js). Eligible here just means
-// institution_source is 'contracted_institution' and status is active -
-// no e-PC/HKID, since the institution's signed contract is what's vouching
-// for this person, not an individual government credential.
+// supabase.rpc('verify_staff_password_by_email') directly, the same
+// unified login both tracks share post-login-unification - checks
+// scan_pin_hash either way; this re-checks eligibility server-side with
+// the service role and mints the session token that actually gates
+// lookup_patient.js). Eligible here just means institution_source is
+// 'contracted_institution' and status is active - no e-PC/HKID, since
+// the institution's signed contract is what's vouching for this person,
+// not an individual government credential.
+//
+// Real bug this track had until it was caught: institution/staff.js's
+// import action used to set pin_hash (set_staff_password), which nothing
+// here or in verify_staff_password_by_email has ever checked - medical-
+// scan is this track's ONLY login surface, and that one checks
+// scan_pin_hash. Every account this track ever created was unable to
+// actually sign in. Fixed in institution/staff.js; see that file.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
