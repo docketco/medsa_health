@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import { resolveScannedPatient } from '../lib/scannedPatientCode'
 import C from '../components/shared/colours'
 import QrScanner from '../components/QrScanner'
+import { postJSON } from '../lib/apiFetch'
 
 // medsa.health/referral-portal - public, no login required (though one
 // path inside it does check a real Medsa login). Two roles share this
@@ -216,41 +217,24 @@ export default function ReferralPortalPage() {
     if (!clinicRegNumber.trim() && !businessRegNumber.trim()) { setGateError('At least one real registration number (ORPHF or Business Registration) is required.'); return }
     setGateError(null)
     setVerifying(true)
-    try {
-      const res = await fetch('/api/cds/verify_clinic_credentials', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ businessRegistrationNumber: businessRegNumber, orphfCode: clinicRegNumber, clinicNameDeclared: clinicName }),
-      })
-      const result = await res.json()
-      setVerificationResult(result)
-      setVerifying(false)
-      if (result.status === 'REMEMBERED' && result.contact_verified) {
-        setReferrerIdentity({ name: null, mchkNo: null, practiceName: clinicName, staffMedsaId: null, verifiedClinicId: result.id })
-        setStage('scan')
-        return
-      }
-      if (result.id) {
-        const chRes = await fetch('/api/cds/send_clinic_otp', {
-          method: 'POST', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({ verifiedClinicId: result.id, action: 'list_channels' }),
-        })
-        const chResult = await chRes.json()
-        if (chResult.channels?.length > 0) { setOtpChannels(chResult.channels); setStage('otp_channel_choice'); return }
-      }
-      setGateError('This practice matched a registry, but has no phone or email on file to confirm identity - a referral from an unconfirmed practice needs to go through Medsa support directly rather than this portal.')
-    } catch (e) {
-      setGateError('Could not reach the verification service - try again shortly.')
-      setVerifying(false)
+    const result = await postJSON('/api/cds/verify_clinic_credentials', { businessRegistrationNumber: businessRegNumber, orphfCode: clinicRegNumber, clinicNameDeclared: clinicName })
+    setVerificationResult(result)
+    setVerifying(false)
+    if (result.status === 'REMEMBERED' && result.contact_verified) {
+      setReferrerIdentity({ name: null, mchkNo: null, practiceName: clinicName, staffMedsaId: null, verifiedClinicId: result.id })
+      setStage('scan')
+      return
     }
+    if (result.id) {
+      const chResult = await postJSON('/api/cds/send_clinic_otp', { verifiedClinicId: result.id, action: 'list_channels' })
+      if (chResult.channels?.length > 0) { setOtpChannels(chResult.channels); setStage('otp_channel_choice'); return }
+    }
+    setGateError(result.transient ? result.message : 'This practice matched a registry, but has no phone or email on file to confirm identity - a referral from an unconfirmed practice needs to go through Medsa support directly rather than this portal.')
   }
 
   async function handleChooseChannel(channel) {
     setOtpSending(true)
-    const res = await fetch('/api/cds/send_clinic_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ verifiedClinicId: verificationResult.id, action: 'send', channel }),
-    })
-    const result = await res.json()
+    const result = await postJSON('/api/cds/send_clinic_otp', { verifiedClinicId: verificationResult.id, action: 'send', channel })
     setOtpState(result)
     setOtpSending(false)
     if (result.status === 'SENT') setStage('otp_challenge')
@@ -258,11 +242,7 @@ export default function ReferralPortalPage() {
 
   async function handleOtpVerify() {
     setOtpVerifying(true)
-    const res = await fetch('/api/cds/verify_clinic_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ verifiedClinicId: verificationResult.id, code: otpCode }),
-    })
-    const result = await res.json()
+    const result = await postJSON('/api/cds/verify_clinic_otp', { verifiedClinicId: verificationResult.id, code: otpCode })
     setOtpVerifyResult(result)
     setOtpVerifying(false)
     if (result.status === 'VERIFIED') {
@@ -313,41 +293,24 @@ export default function ReferralPortalPage() {
     if (!clinicRegNumber.trim() && !businessRegNumber.trim()) { setGateError('At least one real registration number (ORPHF or Business Registration) is required.'); return }
     setGateError(null)
     setVerifying(true)
-    try {
-      const res = await fetch('/api/cds/verify_clinic_credentials', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ businessRegistrationNumber: businessRegNumber, orphfCode: clinicRegNumber, clinicNameDeclared: clinicName }),
-      })
-      const result = await res.json()
-      setVerificationResult(result)
-      setVerifying(false)
-      if (result.status === 'REMEMBERED' && result.contact_verified) {
-        setReceiverVerificationMethod('clinic_otp')
-        goToReceiveNextStage()
-        return
-      }
-      if (result.id) {
-        const chRes = await fetch('/api/cds/send_clinic_otp', {
-          method: 'POST', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({ verifiedClinicId: result.id, action: 'list_channels' }),
-        })
-        const chResult = await chRes.json()
-        if (chResult.channels?.length > 0) { setOtpChannels(chResult.channels); setStage('receive_otp_channel_choice'); return }
-      }
-      setGateError('This practice matched a registry, but has no phone or email on file to confirm identity.')
-    } catch (e) {
-      setGateError('Could not reach the verification service - try again shortly.')
-      setVerifying(false)
+    const result = await postJSON('/api/cds/verify_clinic_credentials', { businessRegistrationNumber: businessRegNumber, orphfCode: clinicRegNumber, clinicNameDeclared: clinicName })
+    setVerificationResult(result)
+    setVerifying(false)
+    if (result.status === 'REMEMBERED' && result.contact_verified) {
+      setReceiverVerificationMethod('clinic_otp')
+      goToReceiveNextStage()
+      return
     }
+    if (result.id) {
+      const chResult = await postJSON('/api/cds/send_clinic_otp', { verifiedClinicId: result.id, action: 'list_channels' })
+      if (chResult.channels?.length > 0) { setOtpChannels(chResult.channels); setStage('receive_otp_channel_choice'); return }
+    }
+    setGateError(result.transient ? result.message : 'This practice matched a registry, but has no phone or email on file to confirm identity.')
   }
 
   async function handleReceiveOtpVerify() {
     setOtpVerifying(true)
-    const res = await fetch('/api/cds/verify_clinic_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ verifiedClinicId: verificationResult.id, code: otpCode }),
-    })
-    const result = await res.json()
+    const result = await postJSON('/api/cds/verify_clinic_otp', { verifiedClinicId: verificationResult.id, code: otpCode })
     setOtpVerifyResult(result)
     setOtpVerifying(false)
     if (result.status === 'VERIFIED') { setReceiverVerificationMethod('clinic_otp'); goToReceiveNextStage() }
@@ -509,8 +472,8 @@ export default function ReferralPortalPage() {
 
         {stage==='receive_otp_channel_choice' && <OtpChannelChoice channels={otpChannels} sending={otpSending} onChoose={async (ch)=>{
           setOtpSending(true)
-          const res = await fetch('/api/cds/send_clinic_otp', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ verifiedClinicId: verificationResult.id, action:'send', channel: ch }) })
-          const result = await res.json(); setOtpState(result); setOtpSending(false)
+          const result = await postJSON('/api/cds/send_clinic_otp', { verifiedClinicId: verificationResult.id, action:'send', channel: ch })
+          setOtpState(result); setOtpSending(false)
           if (result.status==='SENT') setStage('receive_otp_challenge')
         }}/>}
         {stage==='receive_otp_challenge' && <OtpChallenge otpState={otpState} otpCode={otpCode} setOtpCode={setOtpCode} verifyResult={otpVerifyResult} verifying={otpVerifying} onVerify={handleReceiveOtpVerify} onBack={()=>setStage('receive_otp_channel_choice')}/>}

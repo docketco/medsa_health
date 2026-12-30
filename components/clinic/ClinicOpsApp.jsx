@@ -8,6 +8,7 @@ import { fetchAndDownloadConsultationReceipt, fetchAndDownloadTreatmentPlanRecei
 import { broadcastIncomingCall } from '../../lib/videoCallSignal'
 import { resolveScannedPatient } from '../../lib/scannedPatientCode'
 import { GOVERNMENT_SCHEMES } from '../../lib/governmentSchemes'
+import { postJSON } from '../../lib/apiFetch'
 import QrScanner from '../QrScanner'
 import C from '../shared/colours'
 import Icon from '../shared/Icon'
@@ -432,10 +433,7 @@ function StaffLogin({ onLogin, kickedOutMessage, presetLogin }) {
       who = { id: match.medsa_id, name: match.full_name }
       setSelected(who)
     }
-    const res = await fetch('/api/staff/send_password_reset_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ medsaId: who.id }),
-    })
-    const data = await res.json()
+    const data = await postJSON('/api/staff/send_password_reset_otp', { medsaId: who.id })
     setForgotSending(false)
     if (data.status === 'NO_EMAIL_ON_FILE') { setForgotError(data.message); return }
     if (data.status !== 'SENT') { setForgotError(data.message || 'Could not send a reset code.'); return }
@@ -447,10 +445,7 @@ function StaffLogin({ onLogin, kickedOutMessage, presetLogin }) {
   async function handleResetPassword() {
     setResetting(true)
     setForgotError(null)
-    const res = await fetch('/api/staff/reset_password', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ medsaId: selected.id, code: otpCode, newPassword }),
-    })
-    const data = await res.json()
+    const data = await postJSON('/api/staff/reset_password', { medsaId: selected.id, code: otpCode, newPassword })
     setResetting(false)
     if (data.status !== 'OK') { setForgotError(data.message || 'Could not reset password.'); return }
     setResetDone(true)
@@ -535,10 +530,7 @@ function StaffLogin({ onLogin, kickedOutMessage, presetLogin }) {
     const who = staffOverride || selected
     setDeviceOtpSending(true)
     setDeviceOtpError(null)
-    const res = await fetch('/api/staff/send_device_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ medsaId: who.id }),
-    })
-    const data = await res.json()
+    const data = await postJSON('/api/staff/send_device_otp', { medsaId: who.id })
     setDeviceOtpSending(false)
     // Returns the raw status too, so handlePinConfirm can decide which
     // screen to show BEFORE committing to the "enter your code" stage -
@@ -555,11 +547,7 @@ function StaffLogin({ onLogin, kickedOutMessage, presetLogin }) {
     setDeviceOtpError(null)
     const deviceId = getOrCreateDeviceId()
     const deviceLabel = typeof navigator !== 'undefined' ? navigator.userAgent.slice(0,160) : null
-    const res = await fetch('/api/staff/verify_device_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ medsaId: selected.id, code: deviceOtpCode, deviceId, deviceLabel }),
-    })
-    const data = await res.json()
+    const data = await postJSON('/api/staff/verify_device_otp', { medsaId: selected.id, code: deviceOtpCode, deviceId, deviceLabel })
     setDeviceOtpVerifying(false)
     if (data.status !== 'OK') { setDeviceOtpError(data.message || 'Could not verify this device.'); return }
     finishLogin()
@@ -657,11 +645,7 @@ function StaffLogin({ onLogin, kickedOutMessage, presetLogin }) {
     // which is every bulk-imported account this screen exists for. The
     // real reset needs service_role (admin_reset_staff_password), so
     // this goes through a server route instead of a direct client RPC.
-    const res = await fetch('/api/staff/force_change_password', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ medsaId: selected.id, oldPassword: pin, newPassword: forcedNewPassword }),
-    })
-    const data = await res.json()
+    const data = await postJSON('/api/staff/force_change_password', { medsaId: selected.id, oldPassword: pin, newPassword: forcedNewPassword })
     if (data.status !== 'OK') { setForcingPasswordChange(false); setForcePasswordError(data.message || 'Could not set your new password - try a stronger one.'); return }
     setForcingPasswordChange(false); setForcedNewPassword(''); setForcedConfirmPassword('')
     await continueLoginAfterPasswordVerified()

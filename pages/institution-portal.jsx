@@ -16,6 +16,7 @@ import { useState, useEffect } from 'react'
 import C from '../components/shared/colours'
 import MedsaLogo from '../components/shared/MedsaLogo'
 import { STAFF_CSV_TEMPLATE } from '../lib/staffCsvTemplate'
+import { postJSON } from '../lib/apiFetch'
 
 const STORAGE_KEY = 'medsa_institution_portal_session'
 
@@ -73,12 +74,8 @@ export default function InstitutionPortalPage() {
     if (restoring || !loginIdentifier || !sessionToken) return
     let cancelled = false
     async function check() {
-      const res = await fetch('/api/institution/account', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'session_check', loginIdentifier, sessionToken }),
-      })
-      const data = await res.json()
-      if (cancelled) return
+      const data = await postJSON('/api/institution/account', { action: 'session_check', loginIdentifier, sessionToken })
+      if (cancelled || data.transient) return
       if (data.status !== 'OK') { signOutLocally(data.reason === 'logged_in_elsewhere' ? 'You were signed out because this account was signed in elsewhere.' : null); return }
       setInstitutionName(data.institutionName); setMustResetPassword(!!data.mustResetPassword)
     }
@@ -95,11 +92,7 @@ export default function InstitutionPortalPage() {
   async function handleLogin() {
     if (!loginId.trim() || !password) return
     setLoggingIn(true); setLoginError(null)
-    const res = await fetch('/api/institution/account', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'login', loginIdentifier: loginId.trim(), password }),
-    })
-    const data = await res.json()
+    const data = await postJSON('/api/institution/account', { action: 'login', loginIdentifier: loginId.trim(), password })
     setLoggingIn(false)
     if (data.status !== 'OK') { setLoginError(data.message || 'Could not log in.'); return }
     setLoginIdentifier(data.loginIdentifier); setSessionToken(data.sessionToken)
@@ -108,10 +101,7 @@ export default function InstitutionPortalPage() {
   }
 
   async function handleLogout() {
-    await fetch('/api/institution/account', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'logout', loginIdentifier, sessionToken }),
-    }).catch(() => {})
+    await postJSON('/api/institution/account', { action: 'logout', loginIdentifier, sessionToken })
     signOutLocally(null)
   }
 
@@ -124,11 +114,7 @@ export default function InstitutionPortalPage() {
   async function handleResetPassword() {
     if (!newPassword || newPassword !== confirmPassword) return
     setResetting(true); setResetError(null)
-    const res = await fetch('/api/institution/account', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'reset_password', loginIdentifier, sessionToken, newPassword }),
-    })
-    const data = await res.json()
+    const data = await postJSON('/api/institution/account', { action: 'reset_password', loginIdentifier, sessionToken, newPassword })
     setResetting(false)
     if (data.status !== 'OK') { setResetError(data.message || 'Could not set your new password - try a stronger one.'); return }
     setMustResetPassword(false); setNewPassword(''); setConfirmPassword('')
@@ -140,12 +126,8 @@ export default function InstitutionPortalPage() {
 
   async function loadStaff() {
     setLoadingStaff(true)
-    const res = await fetch('/api/institution/staff', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'list', loginIdentifier, sessionToken }),
-    })
-    const data = await res.json()
-    setStaff(data.staff || [])
+    const data = await postJSON('/api/institution/staff', { action: 'list', loginIdentifier, sessionToken })
+    if (data.status === 'OK' || Array.isArray(data.staff)) setStaff(data.staff || [])
     setLoadingStaff(false)
   }
   useEffect(() => { if (loginIdentifier && sessionToken && !mustResetPassword) loadStaff() }, [loginIdentifier, sessionToken, mustResetPassword])
@@ -159,11 +141,7 @@ export default function InstitutionPortalPage() {
     const text = await file.text()
     const rows = parseCSV(text)
     setImporting(true); setImportResult(null)
-    const res = await fetch('/api/institution/staff', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'import', loginIdentifier, sessionToken, rows }),
-    })
-    const data = await res.json()
+    const data = await postJSON('/api/institution/staff', { action: 'import', loginIdentifier, sessionToken, rows })
     setImporting(false)
     if (data.status !== 'OK') { setImportResult({ error: data.message || 'Import failed.' }); return }
     setImportResult(data)
@@ -174,10 +152,7 @@ export default function InstitutionPortalPage() {
   const [removingId, setRemovingId] = useState(null)
   async function handleRemove(medsaId) {
     setRemovingId(medsaId)
-    await fetch('/api/institution/staff', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'remove', loginIdentifier, sessionToken, medsaId }),
-    })
+    await postJSON('/api/institution/staff', { action: 'remove', loginIdentifier, sessionToken, medsaId })
     setRemovingId(null)
     loadStaff()
   }
