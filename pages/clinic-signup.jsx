@@ -31,7 +31,14 @@ export default function ClinicSignupPage() {
   const [phone, setPhone] = useState('')
   const [address, setAddress] = useState('')
   const [schemes, setSchemes] = useState([])
-  const [otherScheme, setOtherScheme] = useState('')
+  const [otherSchemes, setOtherSchemes] = useState([])
+  const [otherSchemeInput, setOtherSchemeInput] = useState('')
+  function addOtherScheme() {
+    const v = otherSchemeInput.trim()
+    if (!v || otherSchemes.some(s => s.toLowerCase() === v.toLowerCase())) return
+    setOtherSchemes(list => [...list, v])
+    setOtherSchemeInput('')
+  }
   const [adminFirstName, setAdminFirstName] = useState('')
   const [adminLastName, setAdminLastName] = useState('')
   const [adminEmail, setAdminEmail] = useState('')
@@ -69,7 +76,12 @@ export default function ClinicSignupPage() {
       // credentials row or password gets created yet - that only happens
       // once an admin approves (see ClinicSignupsTab in medsa-admin.jsx),
       // same real gate /institution-signup already has.
-      const allSchemes = otherScheme.trim() ? [...schemes, otherScheme.trim()] : schemes
+      // Fold in anything still sitting unadded in the text box too, so a
+      // clinic that typed a scheme but forgot to tap "+ Add" before
+      // submitting doesn't silently lose it.
+      const pendingTyped = otherSchemeInput.trim()
+      const allOtherSchemes = pendingTyped && !otherSchemes.some(s => s.toLowerCase() === pendingTyped.toLowerCase()) ? [...otherSchemes, pendingTyped] : otherSchemes
+      const allSchemes = [...schemes, ...allOtherSchemes]
       const { error: instErr } = await supabase.from('institutions').insert({
         name: clinicName.trim(), medicine_type: medicineType,
         onboarding_status: 'pending_review', created_by_name: `${adminFirstName} ${adminLastName}`.trim(),
@@ -133,8 +145,21 @@ export default function ClinicSignupPage() {
             </label>
           ))}
         </div>
-        <input value={otherScheme} onChange={e=>setOtherScheme(e.target.value)} placeholder="Other scheme not listed above (optional)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
-        <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'18px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet. Nothing checks that a clinic is actually enrolled in whatever it ticks (or types into "Other") - purely self-declared until real per-scheme verification exists.</div>
+        <div style={{display:'flex',gap:'8px',marginBottom:'8px'}}>
+          <input value={otherSchemeInput} onChange={e=>setOtherSchemeInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addOtherScheme()}}} placeholder="Other scheme not listed above (optional)" style={{flex:1,border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box'}}/>
+          <button type="button" onClick={addOtherScheme} disabled={!otherSchemeInput.trim()} style={{padding:'0 16px',border:`0.5px solid ${C.border}`,borderRadius:'8px',background:otherSchemeInput.trim()?C.green:C.card,color:otherSchemeInput.trim()?'#fff':C.textMuted,fontSize:'13px',fontWeight:600,cursor:otherSchemeInput.trim()?'pointer':'default'}}>+ Add</button>
+        </div>
+        {otherSchemes.length>0 && (
+          <div style={{display:'flex',flexWrap:'wrap',gap:'6px',marginBottom:'10px'}}>
+            {otherSchemes.map(s=>(
+              <span key={s} style={{fontSize:'11px',padding:'4px 10px',borderRadius:'20px',background:C.greenLight,color:C.green,fontWeight:600,display:'flex',alignItems:'center',gap:'6px'}}>
+                {s}
+                <span onClick={()=>setOtherSchemes(list=>list.filter(x=>x!==s))} style={{cursor:'pointer',fontWeight:700}}>&times;</span>
+              </span>
+            ))}
+          </div>
+        )}
+        <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'18px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet. Nothing checks that a clinic is actually enrolled in whatever it ticks (or adds under "Other") - purely self-declared until real per-scheme verification exists.</div>
 
         <div style={{fontSize:'12px',fontWeight:600,marginBottom:'10px'}}>Your account (Practice Manager)</div>
         <div style={{display:'flex',gap:'8px',marginBottom:'10px'}}>

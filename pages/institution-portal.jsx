@@ -219,8 +219,15 @@ export default function InstitutionPortalPage() {
             </div>
 
             <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px' }}>
-              <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '8px' }}>Current staff ({staff?.length ?? '…'})</div>
-              {loadingStaff && <div style={{ fontSize: '12px', color: C.textMuted }}>Loading…</div>}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '8px' }}>
+                <div style={{ fontSize: '13px', fontWeight: 600 }}>Current staff ({staff?.length ?? '…'})</div>
+                {/* loadStaff only ever runs on login/import/remove - never on a timer,
+                    so a staff member completing their forced password change elsewhere
+                    (or being removed by this same admin on another tab) never updates
+                    this list on its own. Same manual-refresh pattern every other
+                    load-once-per-login screen in this app already uses. */}
+                <div onClick={loadStaff} style={{ fontSize: '11px', color: C.blue, cursor: 'pointer' }}>{loadingStaff ? 'Refreshing…' : '↻ Refresh'}</div>
+              </div>
               {staff && staff.length === 0 && <div style={{ fontSize: '12px', color: C.textMuted }}>No staff onboarded yet - bulk import a CSV above.</div>}
               {staff && staff.map(s => (
                 <div key={s.medsa_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0', borderBottom: `0.5px solid ${C.border}` }}>
