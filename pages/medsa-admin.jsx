@@ -2189,8 +2189,29 @@ function ClinicsTab() {
   const [signupError, setSignupError] = useState(null)
   const pendingSignups = clinics.filter(c => c.onboarding_status === 'pending_review')
 
+  // Per your call: this used to approve on a name alone - no signed
+  // contract on file anywhere, unlike institution-signup/ScanDomainsTab's
+  // own request review, which already required one. Same gate, same
+  // partner-contracts bucket, mirrored here.
+  const [expandedSignupId, setExpandedSignupId] = useState(null)
+  const [signupVerifiedBy, setSignupVerifiedBy] = useState('')
+  const [signupContractFile, setSignupContractFile] = useState(null)
+  const [signupContractStart, setSignupContractStart] = useState('')
+  const [signupContractEnd, setSignupContractEnd] = useState('')
+
+  async function viewClinicContract(path) {
+    const { data } = await supabase.storage.from('partner-contracts').createSignedUrl(path, 300)
+    if (data?.signedUrl) window.open(data.signedUrl, '_blank')
+  }
+
   async function handleApproveSignup(inst) {
+    if (!signupVerifiedBy.trim()) { setSignupError('Your name (confirming you checked the signed contract) is required.'); return }
+    if (!signupContractFile) { setSignupError('Upload the signed contract to approve.'); return }
+    if (!signupContractStart || !signupContractEnd) { setSignupError('Contract start and end dates are both required.'); return }
     setApprovingSignupId(inst.id); setSignupError(null)
+    const path = `clinic_requests/${inst.id}-${Date.now()}-${signupContractFile.name}`
+    const { error: upErr } = await supabase.storage.from('partner-contracts').upload(path, signupContractFile)
+    if (upErr) { setApprovingSignupId(null); setSignupError(upErr.message); return }
     const medsaId = `MED-${Date.now().toString(36).toUpperCase()}`
     const tempPassword = generateTempPassword()
     const { error: staffErr } = await supabase.from('staff_credentials').insert({
@@ -2202,7 +2223,11 @@ function ClinicsTab() {
     if (staffErr) { setApprovingSignupId(null); setSignupError(staffErr.message); return }
     const { error: pwErr } = await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
     if (pwErr) { setApprovingSignupId(null); setSignupError(pwErr.message); return }
-    await supabase.from('institutions').update({ onboarding_status: 'approved' }).eq('id', inst.id)
+    await supabase.from('institutions').update({
+      onboarding_status: 'approved',
+      contract_file_path: path, contract_verified_by: signupVerifiedBy.trim(), contract_verified_at: new Date().toISOString(),
+      contract_start_date: signupContractStart, contract_expiry_date: signupContractEnd,
+    }).eq('id', inst.id)
     if (inst.created_by_email) {
       fetch('/api/staff/send_onboarding_email', {
         method: 'POST', headers: {'Content-Type':'application/json'},
@@ -2211,6 +2236,7 @@ function ClinicsTab() {
     }
     setApprovingSignupId(null)
     setSignupResult({ clinicName: inst.name, adminEmail: inst.created_by_email, medsaId, tempPassword })
+    setExpandedSignupId(null); setSignupVerifiedBy(''); setSignupContractFile(null); setSignupContractStart(''); setSignupContractEnd('')
     load()
   }
 
@@ -2227,7 +2253,7 @@ function ClinicsTab() {
     // credential (locked down the same way staff_credentials' password
     // columns are) and a wildcard select fails outright the moment any
     // selected column, wildcard included, isn't granted to anon.
-    const { data } = await supabase.from('institutions').select('id,name,type,address,district,phone,email,medsa_partner,active,created_at,institution_type,name_tc,onboarding_status,created_by_name,created_by_email,medicine_type,business_registration_number,orphf_code,verification_status,contract_start_date,contract_expiry_date,government_schemes,mims_connected_at,mims_connected_by').order('created_at',{ascending:false}).limit(50)
+    const { data } = await supabase.from('institutions').select('id,name,type,address,district,phone,email,medsa_partner,active,created_at,institution_type,name_tc,onboarding_status,created_by_name,created_by_email,medicine_type,business_registration_number,orphf_code,verification_status,contract_start_date,contract_expiry_date,contract_file_path,contract_verified_by,government_schemes,mims_connected_at,mims_connected_by').order('created_at',{ascending:false}).limit(50)
     setClinics(data||[])
     setLoading(false)
   }
@@ -2322,10 +2348,34 @@ function ClinicsTab() {
             <div style={{fontSize:'12px',color:C.textSub}}>{inst.created_by_name} · {inst.created_by_email}</div>
             <div style={{fontSize:'12px',color:C.textSub}}>{inst.address||'No address on file'}{inst.phone?` · ${inst.phone}`:''}</div>
             <div style={{fontSize:'11px',marginTop:'4px',color:inst.verification_status==='verified'?C.green:C.amber}}>{inst.verification_status==='verified'?'✓ BR/ORPHF matched a real registry':inst.verification_status||'Unchecked'}</div>
-            <div style={{display:'flex',gap:'8px',marginTop:'10px'}}>
-              <button onClick={()=>handleRejectSignup(inst)} disabled={approvingSignupId===inst.id} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Reject</button>
-              <button onClick={()=>handleApproveSignup(inst)} disabled={approvingSignupId===inst.id} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{approvingSignupId===inst.id?'…':'Approve'}</button>
-            </div>
+            {expandedSignupId===inst.id ? (
+              <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.amber}`,paddingTop:'10px'}}>
+                <input value={signupVerifiedBy} onChange={e=>setSignupVerifiedBy(e.target.value)} placeholder="Your name (confirming you checked the signed contract)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px'}}/>
+                <label style={{display:'block',fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Signed contract (required to approve)</label>
+                <input type="file" onChange={e=>setSignupContractFile(e.target.files?.[0]||null)} style={{width:'100%',fontSize:'11px',marginBottom:'6px'}}/>
+                {signupContractFile&&<div style={{fontSize:'11px',color:C.green,marginBottom:'6px'}}>{signupContractFile.name}</div>}
+                <div style={{display:'flex',gap:'6px',marginBottom:'6px'}}>
+                  <div style={{flex:1}}>
+                    <label style={{display:'block',fontSize:'10px',color:C.textMuted,marginBottom:'3px'}}>Contract start</label>
+                    <input type="date" value={signupContractStart} onChange={e=>setSignupContractStart(e.target.value)} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box'}}/>
+                  </div>
+                  <div style={{flex:1}}>
+                    <label style={{display:'block',fontSize:'10px',color:C.textMuted,marginBottom:'3px'}}>Contract end</label>
+                    <input type="date" value={signupContractEnd} onChange={e=>setSignupContractEnd(e.target.value)} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box'}}/>
+                  </div>
+                </div>
+                {signupError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{signupError}</div>}
+                <div style={{display:'flex',gap:'8px'}}>
+                  <button onClick={()=>handleApproveSignup(inst)} disabled={approvingSignupId===inst.id} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{approvingSignupId===inst.id?'Approving…':'Confirm approval'}</button>
+                  <button onClick={()=>{setExpandedSignupId(null);setSignupError(null);setSignupContractFile(null);setSignupContractStart('');setSignupContractEnd('')}} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <div style={{display:'flex',gap:'8px',marginTop:'10px'}}>
+                <button onClick={()=>handleRejectSignup(inst)} disabled={approvingSignupId===inst.id} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Reject</button>
+                <button onClick={()=>{setExpandedSignupId(inst.id);setSignupVerifiedBy('');setSignupError(null);setSignupContractFile(null);setSignupContractStart('');setSignupContractEnd('')}} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve</button>
+              </div>
+            )}
           </div>
         ))}
       </div>}
@@ -2371,6 +2421,10 @@ function ClinicsTab() {
             {c.contract_expiry_date
               ? <div style={{fontSize:'11px',marginTop:'2px',color:expiringSoon?C.amber:C.textMuted,fontWeight:expiringSoon?600:400}}>{expiringSoon?`⚠ Contract expires in ${daysLeft} day${daysLeft===1?'':'s'} - send a new one`:`Contract until ${c.contract_expiry_date}`}</div>
               : <div style={{fontSize:'11px',marginTop:'2px',color:C.amber}}>⚠ No contract expiry on file</div>}
+            {c.contract_file_path&&<div style={{fontSize:'11px',marginTop:'2px'}}>
+              <span onClick={()=>viewClinicContract(c.contract_file_path)} style={{color:C.green,cursor:'pointer'}}>View signed contract</span>
+              {c.contract_verified_by&&<span style={{color:C.textMuted}}> · verified by {c.contract_verified_by}</span>}
+            </div>}
             {renewingId===c.id
               ? <div style={{marginTop:'8px',display:'flex',gap:'6px'}}>
                   <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{flex:1,padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
