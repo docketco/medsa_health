@@ -134,7 +134,7 @@ export default function ClinicSignupPage() {
           ))}
         </div>
         <input value={otherScheme} onChange={e=>setOtherScheme(e.target.value)} placeholder="Other scheme not listed above (optional)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'11px 14px',fontSize:'14px',boxSizing:'border-box',marginBottom:'6px'}}/>
-        <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'18px',lineHeight:1.4}}>This is a search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet.</div>
+        <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'18px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet. Nothing checks that a clinic is actually enrolled in whatever it ticks (or types into "Other") - purely self-declared until real per-scheme verification exists.</div>
 
         <div style={{fontSize:'12px',fontWeight:600,marginBottom:'10px'}}>Your account (Practice Manager)</div>
         <div style={{display:'flex',gap:'8px',marginBottom:'10px'}}>

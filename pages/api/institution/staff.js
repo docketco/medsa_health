@@ -48,20 +48,24 @@ function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex')
 }
 
-// Per your call: role is free text here, not gated by a hard allow-list -
-// the institution just hands over a staff list, and it's not realistic
-// to validate self-typed role text in code. This is still gated, just
-// not in code: the institution's own onboarding person is trusted to
-// only put real medical-related staff on the CSV in the first place -
-// that's what the role column itself is for. The real bar Medsa does
-// enforce: everyone on the list has to carry a license/registration
-// number (so this isn't just a name someone typed in), and whatever
-// position they hold is shown alongside their name on every scan/
-// access-log entry (verifiedLabel in start_institution_staff_session.js)
-// so it's always visible who looked at what and in what capacity - no
-// e-PC/government registry check here (the institution's contract
-// vouches for them, not Medsa individually), just a real identifier on
-// file for every person who gets a login.
+// Corrected Dec 30, per your call - trusting the onboarding institution
+// to only put medical staff on the CSV is NOT a substitute for gating
+// role in code: a security guard or front-desk person has no medical
+// knowledge and must not get the same medical-scan access (conditions,
+// allergies, medications, emergency contact) as a doctor or nurse just
+// because they're on the same roster. Role IS gated here - same
+// medical-role allow-list this track had before (briefly removed, now
+// restored) - AND everyone who passes it still has to carry a real
+// license/registration number, so it's never just a name typed into a
+// spreadsheet. Whatever exact position they hold is still shown
+// alongside their name on every scan/access-log entry (verifiedLabel in
+// start_institution_staff_session.js), so it's always visible who
+// looked at what and in what capacity - no e-PC/government registry
+// check here (the institution's contract vouches for them, not Medsa
+// individually), just a real identifier on file plus a real medical
+// role for every person who gets a login.
+const MEDICAL_ROLE_PATTERN = /\b(doctor|physician|nurse|paramedic|emt|medic|responder|dentist|pharmacist|midwife|physiotherapist|radiographer|optometrist)\b/i
+
 function generateTempPassword() {
   const words = ['Coral', 'Willow', 'Amber', 'Cedar', 'Harbor', 'Lotus', 'Maple', 'Ridge', 'Delta', 'Ember']
   const word = words[Math.floor(Math.random() * words.length)]
@@ -119,6 +123,10 @@ export default async function handler(req, res) {
         continue
       }
       const role = row.role?.trim() || 'staff'
+      if (!MEDICAL_ROLE_PATTERN.test(role)) {
+        skippedRows.push(`${row.full_name} - "${role}" isn't a recognized medical role (doctor, nurse, paramedic, EMT, physician assistant, responder/medic, etc.) - medical-scan access is for clinical staff only, not security/front-desk/admin`)
+        continue
+      }
       const medsaId = `INST-${Date.now().toString(36).toUpperCase()}-${imported}`
       const { error: insErr } = await supabase.from('staff_credentials').insert({
         institution_source: 'contracted_institution', institution_id: institutionId, medsa_id: medsaId,
