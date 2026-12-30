@@ -219,6 +219,36 @@ export default function MedicalScanPage() {
     await finishLogin()
   }
 
+  // Voluntary change, while already signed in - ClinicOps already has
+  // this (change_staff_password); medical-scan had no equivalent at all
+  // for its own separate scan password, only the one-time forced-change
+  // screen above. Same atomic verify+overwrite shape, just against
+  // scan_pin_hash via change_staff_scan_password.
+  const [changingScanPw, setChangingScanPw] = useState(false)
+  const [scanPwCurrent, setScanPwCurrent] = useState('')
+  const [scanPwNew, setScanPwNew] = useState('')
+  const [scanPwConfirm, setScanPwConfirm] = useState('')
+  const [scanPwSaving, setScanPwSaving] = useState(false)
+  const [scanPwError, setScanPwError] = useState(null)
+  const [scanPwSuccess, setScanPwSuccess] = useState(false)
+  const scanPwMismatch = scanPwConfirm.length > 0 && scanPwNew !== scanPwConfirm
+  async function handleChangeScanPassword() {
+    setScanPwError(null)
+    if (!scanPwCurrent) { setScanPwError('Enter your current password.'); return }
+    if (scanPwNew.length < 8) { setScanPwError('New password must be at least 8 characters.'); return }
+    if (!/[0-9]/.test(scanPwNew)) { setScanPwError('New password must contain at least one number.'); return }
+    if (!/[A-Z]/.test(scanPwNew)) { setScanPwError('New password must contain at least one capital letter.'); return }
+    if (!/[^A-Za-z0-9]/.test(scanPwNew)) { setScanPwError('New password must contain at least one special character.'); return }
+    if (scanPwNew !== scanPwConfirm) { setScanPwError("New password and confirmation don't match."); return }
+    setScanPwSaving(true)
+    const { data: ok, error } = await supabase.rpc('change_staff_scan_password', { p_medsa_id: medsaId, p_current_password: scanPwCurrent, p_new_password: scanPwNew })
+    setScanPwSaving(false)
+    if (error) { setScanPwError(error.message); return }
+    if (!ok) { setScanPwError('Current password is incorrect.'); return }
+    setScanPwCurrent(''); setScanPwNew(''); setScanPwConfirm('')
+    setChangingScanPw(false); setScanPwSuccess(true)
+  }
+
   // ── Scan + lookup ────────────────────────────────────────────────────────
   const [scanning, setScanning] = useState(false)
   const [lookingUp, setLookingUp] = useState(false)
@@ -288,8 +318,25 @@ export default function MedicalScanPage() {
           <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
               <div style={{ fontSize: '12px', color: C.green || '#1f8a5f', fontWeight: 600 }}>✓ Verified as {verifiedLabel}</div>
-              <span onClick={handleSignOut} style={{ fontSize: '11px', color: C.textMuted, cursor: 'pointer', textDecoration: 'underline' }}>Sign out</span>
+              <div>
+                <span onClick={() => { setScanPwError(null); setScanPwSuccess(false); setChangingScanPw(v => !v) }} style={{ fontSize: '11px', color: C.textMuted, cursor: 'pointer', textDecoration: 'underline', marginRight: '12px' }}>Change password</span>
+                <span onClick={handleSignOut} style={{ fontSize: '11px', color: C.textMuted, cursor: 'pointer', textDecoration: 'underline' }}>Sign out</span>
+              </div>
             </div>
+            {changingScanPw ? (
+              <div style={{ marginBottom: '14px' }}>
+                {scanPwSuccess && <div style={{ background: C.greenXLight || 'rgba(31,138,95,0.1)', border: `0.5px solid ${C.green || '#1f8a5f'}`, borderRadius: '8px', padding: '8px 10px', marginBottom: '8px', fontSize: '12px', color: C.green || '#1f8a5f' }}>✓ Password changed.</div>}
+                <input type="password" value={scanPwCurrent} onChange={e => { setScanPwCurrent(e.target.value); setScanPwError(null) }} placeholder="Current password" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '10px 12px', fontSize: '13px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input type="password" value={scanPwNew} onChange={e => { setScanPwNew(e.target.value); setScanPwError(null) }} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '10px 12px', fontSize: '13px', boxSizing: 'border-box', marginBottom: '8px' }} />
+                <input type="password" value={scanPwConfirm} onChange={e => { setScanPwConfirm(e.target.value); setScanPwError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !scanPwSaving && scanPwCurrent && scanPwNew && !scanPwMismatch) handleChangeScanPassword() }} placeholder="Confirm new password" style={{ width: '100%', border: `0.5px solid ${scanPwMismatch ? C.red : C.border}`, borderRadius: '8px', padding: '10px 12px', fontSize: '13px', boxSizing: 'border-box', marginBottom: scanPwMismatch ? '4px' : '8px' }} />
+                {scanPwMismatch && <div style={{ fontSize: '11px', color: C.red, marginBottom: '8px' }}>Passwords don't match.</div>}
+                {scanPwError && <div style={{ fontSize: '11px', color: C.red, marginBottom: '8px' }}>{scanPwError}</div>}
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button onClick={() => setChangingScanPw(false)} style={{ flex: 1, padding: '9px', background: 'transparent', border: `0.5px solid ${C.border}`, borderRadius: '8px', fontSize: '12px', cursor: 'pointer' }}>Cancel</button>
+                  <button onClick={handleChangeScanPassword} disabled={scanPwSaving} style={{ flex: 1, padding: '9px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, fontSize: '12px', cursor: 'pointer' }}>{scanPwSaving ? 'Saving…' : 'Save new password'}</button>
+                </div>
+              </div>
+            ) : scanPwSuccess && <div style={{ background: C.greenXLight || 'rgba(31,138,95,0.1)', border: `0.5px solid ${C.green || '#1f8a5f'}`, borderRadius: '8px', padding: '8px 10px', marginBottom: '14px', fontSize: '12px', color: C.green || '#1f8a5f' }}>✓ Password changed.</div>}
             {!scanning
               ? <button onClick={() => setScanning(true)} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>Scan patient's QR code</button>
               : <QrScanner onScan={handleScanned} onCancel={() => setScanning(false)} />}
