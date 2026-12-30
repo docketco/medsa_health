@@ -4691,6 +4691,12 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       const rowNeedsEpc = EPC_TRACK_ROLES.includes(row.role) || rowIsNurse
       if (rowNeedsEpc && !row.epc_link?.trim()) { skippedRows.push(`${row.full_name} - e-PC link required for doctors/nurses`); continue }
       if (rowNeedsEpc && !row.hkid?.trim()) { skippedRows.push(`${row.full_name} - HKID required for doctors/nurses`); continue }
+      // Same eligibility check medical-scan.jsx's own staff list filters
+      // on (doctor/nurse with a real e-PC link) - computed before the
+      // insert below (not just when generating the scan temp password
+      // further down) so must_change_scan_password can be set correctly
+      // at creation time instead of defaulting to false forever.
+      const scanAccess = (row.role==='doctor' || rowIsNurse) && !!row.epc_link?.trim()
       const medsaId = `MED-${Date.now().toString(36).toUpperCase()}-${imported}`
       let practitionerIdentityId = null
       if (rowNeedsEpc) {
@@ -4735,6 +4741,12 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
         // indefinitely if nobody bothered. Cleared the moment they
         // actually set their own (see StaffLogin's force-change step).
         must_change_password: true,
+        // Real gap found live-testing: this was never set anywhere (not
+        // here, not by set_staff_scan_password/admin_reset_staff_scan_
+        // password either) - a scan-eligible hire's temp scan password
+        // just kept working indefinitely, same bug the line above this
+        // already fixed for ClinicOps, just missed on the scan side.
+        must_change_scan_password: scanAccess,
       })
       if (insErr) { skippedRows.push(`${row.full_name} - ${insErr.message}`); continue }
       // A fixed password shared by every bulk-imported account (as this
@@ -4746,10 +4758,6 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       // send_onboarding_email.js) emailed directly to the new hire.
       const tempPassword = generateTempPassword()
       await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
-      // Same eligibility check medical-scan.jsx's own staff list filters
-      // on (doctor/nurse with a real e-PC link) - a bulk-imported front
-      // desk or admin row never shows up there, so don't tell them it does.
-      const scanAccess = (row.role==='doctor' || rowIsNurse) && !!row.epc_link?.trim()
       // Per your call: ClinicOps and medical-scan no longer share one
       // password - a scan-eligible hire gets a second, separate one-time
       // temp password just for medical-scan (set_staff_scan_password is
@@ -4800,6 +4808,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
     if (needsEpc && !checkEpcLinkFormat(newEpcLink, newRole).valid) { setOnboardError('The e-PC field needs a real link (starting with https://) to the government verification page, not a license number or other text.'); return }
     if (needsEpc && !newHkid?.trim()) { setOnboardError('HKID is required - together with e-PC, it’s how Medsa recognises this is the same real person if they also work at another clinic.'); return }
     if (ACCREDITED_REGISTER_ROLES.includes(newRole) && !newRegisteringBody?.trim()) { setOnboardError('Registering body is required for this profession.'); return }
+    const scanAccess = (newRole==='doctor' || newIsNurse) && !!newEpcLink?.trim()
     setSaving(true)
     setOnboardError(null)
 
@@ -4846,12 +4855,15 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       // too, forced change on first login, same as every other
       // onboarding path.
       must_change_password: true,
+      // Same gap as the one just above, mirrored for the separate scan
+      // password - was never set anywhere, so a scan temp password just
+      // kept working indefinitely once issued.
+      must_change_scan_password: scanAccess,
     })
     if (onboardErr) { setSaving(false); setOnboardError(onboardErr.message); return }
     const tempPassword = generateTempPassword()
     const { error: pwErr } = await supabase.rpc('set_staff_password', { p_medsa_id: newMedsaId, p_new_password: tempPassword })
     if (pwErr) { setSaving(false); setOnboardError(`Staff created, but setting password failed: ${pwErr.message}`); return }
-    const scanAccess = (newRole==='doctor' || newIsNurse) && !!newEpcLink?.trim()
     let scanTempPassword = null
     if (scanAccess) {
       scanTempPassword = generateTempPassword()

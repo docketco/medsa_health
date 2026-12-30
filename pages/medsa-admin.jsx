@@ -2154,6 +2154,10 @@ function ClinicsTab() {
       practitioner_portal_enabled: f.role==='doctor' || (f.role==='clinic_assistant' && f.isNurse),
       practitioner_portal_granted_by:'onboarding', practitioner_portal_granted_at:new Date().toISOString(),
       must_change_password:true,
+      // Same gap ClinicOpsApp.jsx's onboarding paths had - was never
+      // set anywhere, so a scan temp password just kept working
+      // indefinitely once issued instead of forcing a real one.
+      must_change_scan_password: needsEpc,
     })
     if (insertErr) { setAddingStaff(false); setAddStaffError(insertErr.message); return }
     const tempPassword = generateTempPassword()
