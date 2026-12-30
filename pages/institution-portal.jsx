@@ -251,7 +251,7 @@ export default function InstitutionPortalPage() {
                 <div key={s.medsa_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0', borderBottom: `0.5px solid ${C.border}` }}>
                   <div>
                     <div style={{ fontSize: '13px' }}>{s.full_name} <span style={{ color: C.textMuted, fontSize: '11px' }}>({s.role})</span></div>
-                    {s.must_change_password && <div style={{ fontSize: '10px', color: C.textMuted }}>Still using temp password</div>}
+                    {s.must_change_scan_password && <div style={{ fontSize: '10px', color: C.textMuted }}>Still using temp password</div>}
                   </div>
                   <button onClick={() => handleRemove(s.medsa_id)} disabled={removingId === s.medsa_id} style={{ padding: '6px 12px', background: 'transparent', border: `0.5px solid ${C.border}`, borderRadius: '8px', fontSize: '11px', cursor: 'pointer', color: C.red }}>{removingId === s.medsa_id ? 'Removing…' : 'Remove'}</button>
                 </div>

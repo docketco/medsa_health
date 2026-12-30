@@ -8,17 +8,31 @@
 // alongside this, for the other half of that.
 // Reuses staff_credentials (institution_source: 'contracted_institution')
 // rather than a brand new table, so the already-built-and-verified
-// set_staff_password/admin_reset_staff_password/verify_staff_password/
-// force_change_password.js pipeline just works unchanged. No e-PC/HKID
-// here on purpose - these are institutional staff the contract vouches
-// for, not individually government-registered doctors/nurses.
+// set_staff_scan_password/admin_reset_staff_scan_password/
+// verify_staff_password_by_email/force_change_scan_password.js pipeline
+// just works unchanged. No e-PC/HKID here on purpose - these are
+// institutional staff the contract vouches for, not individually
+// government-registered doctors/nurses.
 //
-// Real bug found live-testing: staff_credentials.institution_id DOES
-// carry a real FK to institutions(id) (ClinicOps's own clinic/insurer
-// entity table) - an earlier check that found no such constraint was
-// simply wrong. institution_accounts.id itself was never a valid
-// institutions.id, so every import silently failed the FK. Fixed by
-// lazily creating one institutions row per institution_accounts login
+// Real bug found live-testing, caught only once you pushed back on a
+// stale comment here that still described the pre-split world: medical-
+// scan is this track's ONLY login surface (there's no ClinicOps for
+// hospital/EMT staff), and verify_staff_password_by_email always checks
+// scan_pin_hash now, for both tracks - but this import action was still
+// calling set_staff_password (pin_hash) and setting must_change_password,
+// left over from before ClinicOps and medical-scan had separate
+// passwords. Every contracted_institution account this ever created
+// could never actually sign into medical-scan at all - scan_pin_hash was
+// simply never set. Fixed to set the password that's actually checked;
+// the 4 real active accounts this broke were backfilled with fresh scan
+// temp passwords the same day this was caught.
+//
+// Real bug found live-testing (separate, still true): staff_credentials.
+// institution_id DOES carry a real FK to institutions(id) (ClinicOps's
+// own clinic/insurer entity table) - an earlier check that found no such
+// constraint was simply wrong. institution_accounts.id itself was never
+// a valid institutions.id, so every import silently failed the FK. Fixed
+// by lazily creating one institutions row per institution_accounts login
 // (named from its contracted_scan_domains.institution_name) the first
 // time staff.js needs it, and caching that id on institution_accounts.
 // institution_id so it's only ever created once.
@@ -34,17 +48,18 @@ function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex')
 }
 
-// Real access-control gap caught live-testing: role was free text with no
-// check at all - a CSV row with role "security" or "admin" got the exact
-// same medical-scan access as "doctor" or "nurse". First fix was a hard
-// role allow-list, but per your call that's not how this actually works
-// in practice - the institution just hands over a staff list, and it's
-// not realistic to gate by self-typed role text. The real bar instead:
-// everyone on the list has to carry a license/registration number (so
-// this isn't just a name someone typed in), and whatever position they
-// hold is shown alongside their name on every scan/access-log entry, not
-// used to silently restrict what they can see - no e-PC/government
-// registry check here (same as before - the institution's contract
+// Per your call: role is free text here, not gated by a hard allow-list -
+// the institution just hands over a staff list, and it's not realistic
+// to validate self-typed role text in code. This is still gated, just
+// not in code: the institution's own onboarding person is trusted to
+// only put real medical-related staff on the CSV in the first place -
+// that's what the role column itself is for. The real bar Medsa does
+// enforce: everyone on the list has to carry a license/registration
+// number (so this isn't just a name someone typed in), and whatever
+// position they hold is shown alongside their name on every scan/
+// access-log entry (verifiedLabel in start_institution_staff_session.js)
+// so it's always visible who looked at what and in what capacity - no
+// e-PC/government registry check here (the institution's contract
 // vouches for them, not Medsa individually), just a real identifier on
 // file for every person who gets a login.
 function generateTempPassword() {
@@ -83,7 +98,7 @@ export default async function handler(req, res) {
   if (action === 'list') {
     const institutionId = await resolveInstitutionId(account)
     const { data } = await supabase.from('staff_credentials')
-      .select('medsa_id, full_name, role, status, must_change_password, created_at')
+      .select('medsa_id, full_name, role, status, must_change_scan_password, created_at')
       .eq('institution_source', 'contracted_institution').eq('institution_id', institutionId).eq('status', 'active')
       .order('full_name')
     return res.status(200).json({ status: 'OK', staff: data || [] })
@@ -113,11 +128,11 @@ export default async function handler(req, res) {
         has_epc: false, is_nurse: false, epc_link: null, hkid: null,
         mchk_declaration_agreed: false, disciplinary_status: 'none',
         onboarded_by: account.login_identifier, status: 'active', verification_status: 'verified',
-        must_change_password: true,
+        must_change_scan_password: true,
       })
       if (insErr) { skippedRows.push(`${row.full_name} - ${insErr.message}`); continue }
       const tempPassword = generateTempPassword()
-      await supabase.rpc('set_staff_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
+      await supabase.rpc('set_staff_scan_password', { p_medsa_id: medsaId, p_new_password: tempPassword })
       if (row.email?.trim()) {
         sendEmail({
           to: row.email.trim(), subject: 'Your Medsa staff account',
