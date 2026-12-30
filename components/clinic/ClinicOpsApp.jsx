@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { STAFF_CREDENTIALS_SAFE_COLUMNS } from '../../lib/staffCredentialsColumns'
+import { generateTempPassword } from '../../lib/tempPassword'
 import { hkWallTimeToUTC, hkParts, hkHHMM, hkDayBounds } from '../../lib/hkTime'
 import { getInsuranceAdapter, calculatePlatformClaimFee, calculatePaymentProcessingFee, findEligiblePlans, buildFeeBreakdown } from '../../lib/insuranceAdapter'
 import { fetchAndDownloadConsultationReceipt, fetchAndDownloadTreatmentPlanReceipt } from '../../lib/receiptPdf'
@@ -333,18 +334,7 @@ function parseCSV(text) {
 // wherever an account is created without the person present to set
 // their own password, so no two accounts (and no deployed source file)
 // ever carry the same guessable default.
-function generateTempPassword() {
-  const words = ['Coral','Willow','Amber','Cedar','Harbor','Lotus','Maple','Ridge','Delta','Ember']
-  const word = words[Math.floor(Math.random()*words.length)]
-  const digits = Math.floor(1000 + Math.random()*9000)
-  const symbols = ['!','#','$','%','*']
-  const symbol = symbols[Math.floor(Math.random()*symbols.length)]
-  return `${word}${digits}${symbol}`
-}
-
-function StaffLogin({ onLogin, kickedOutMessage }) {
-  const [staff,setStaff]=useState([])
-  const [loading,setLoading]=useState(false) // nothing to load until an institution is picked below
+function StaffLogin({ onLogin, kickedOutMessage, presetLogin }) {
   const [pin,setPin]=useState('')
   const [pinError,setPinError]=useState(false)
   const [checkingPin,setCheckingPin]=useState(false)
@@ -356,8 +346,18 @@ function StaffLogin({ onLogin, kickedOutMessage }) {
   // was already there, now actually used to scope the login itself.
   const [institutionQuery,setInstitutionQuery]=useState('')
   const [institutionResults,setInstitutionResults]=useState(null)
-  const [selectedInstitution,setSelectedInstitution]=useState(null)
-  const [stage,setStage]=useState('institution') // institution | pick | pin | device_otp | forgot | forgot_otp
+  const [selectedInstitution,setSelectedInstitution]=useState(presetLogin?.institution||null)
+  // Per your call: unified with medical-scan's login instead of the old
+  // "click your name from a list" - type the email+password you were
+  // given, verified server-side against this clinic's roster via
+  // verify_clinicops_password_by_email (mirrors medical-scan's own
+  // verify_staff_password_by_email, but checks pin_hash/
+  // must_change_password - ClinicOps's own columns - and isn't limited
+  // to scan-eligible roles, since every clinic_ops staff member signs in
+  // here). presetLogin (set when "Switch clinic" below is used) skips
+  // straight past the institution search, already knowing who/where.
+  const [loginEmail,setLoginEmail]=useState(presetLogin?.email||'')
+  const [stage,setStage]=useState(presetLogin?.institution ? 'login' : 'institution') // institution | login | force_password_change | device_otp | forgot | forgot_otp
 
   useEffect(() => {
     const q = institutionQuery.trim()
@@ -373,11 +373,12 @@ function StaffLogin({ onLogin, kickedOutMessage }) {
   }, [institutionQuery])
 
   function handleSelectInstitution(inst) {
-    setSelectedInstitution(inst); setStage('pick')
+    setSelectedInstitution(inst); setStage('login')
   }
   function handleChangeInstitution() {
-    setSelectedInstitution(null); setStaff([]); setSelected(null)
+    setSelectedInstitution(null); setSelected(null)
     setInstitutionQuery(''); setInstitutionResults(null); setStage('institution')
+    setLoginEmail(''); setPin(''); setPinError(false)
   }
   const [forgotSending,setForgotSending]=useState(false)
   const [forgotError,setForgotError]=useState(null)
@@ -391,8 +392,23 @@ function StaffLogin({ onLogin, kickedOutMessage }) {
   async function handleForgotPassword() {
     setForgotSending(true)
     setForgotError(null)
+    // "Forgot password?" is now reachable before any password is ever
+    // checked (there's no "click your name first" step anymore) - so
+    // the account has to be resolved from the typed email instead of an
+    // already-selected staff row. A medsa_id is enough to send the
+    // reset code to whatever email is on file for it; not a security
+    // check by itself (the OTP email is), just finding the account.
+    let who = selected
+    if (!who) {
+      const { data: match } = await supabase.from('staff_credentials').select('medsa_id,full_name')
+        .eq('institution_source','clinic_ops').eq('status','active').eq('institution_id', selectedInstitution.id)
+        .ilike('email', loginEmail.trim()).limit(1).maybeSingle()
+      if (!match) { setForgotSending(false); setForgotError('No account at this clinic uses that email.'); return }
+      who = { id: match.medsa_id, name: match.full_name }
+      setSelected(who)
+    }
     const res = await fetch('/api/staff/send_password_reset_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ medsaId: selected.id }),
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ medsaId: who.id }),
     })
     const data = await res.json()
     setForgotSending(false)
@@ -416,30 +432,19 @@ function StaffLogin({ onLogin, kickedOutMessage }) {
   }
 
 
-  useEffect(() => {
-    if (!selectedInstitution) return
-    async function load() {
-      setLoading(true)
-      // Real query against the same shared staff_credentials table
-      // PractitionerApp uses - clinic_staff was retired before ever going
-      // live, so a clinic doctor's identity is portable if they ever also
-      // work at a Medsa-partnered hospital later. Now scoped to the
-      // clinic picked above, not every clinic nationwide.
-      const { data } = await supabase.from('staff_credentials').select('medsa_id,full_name,role,department,is_nurse,institution_id,practitioner_portal_enabled,practitioner_identity_id,registration_number,registration_expiry,epc_link,registering_body,email')
-  .eq('institution_source','clinic_ops').eq('status','active').eq('institution_id', selectedInstitution.id).order('full_name')
-const mapped = (data||[]).map(s => ({
-  id: s.medsa_id, name: s.full_name, role: s.role,
-  roleLabel: ROLE_LABELS[s.role]||s.role, color: ROLE_COLORS[s.role]||C.textMuted,
-  department: s.department, isNurse: !!s.is_nurse, institutionId: s.institution_id,
-  practitionerPortalEnabled: s.practitioner_portal_enabled, practitionerIdentityId: s.practitioner_identity_id,
-  registrationNumber: s.registration_number, registrationExpiry: s.registration_expiry, hasEpc: !!s.epc_link,
-  registeringBody: s.registering_body, email: s.email,
-}))
-      setStaff(mapped)
-      setLoading(false)
+  // Builds the same shape the old staff-list used to hand finishLogin,
+  // from one verify_clinicops_password_by_email row instead of a
+  // clicked list entry.
+  function staffFromVerifyRow(row) {
+    return {
+      id: row.medsa_id, name: row.full_name, role: row.role,
+      roleLabel: ROLE_LABELS[row.role]||row.role, color: ROLE_COLORS[row.role]||C.textMuted,
+      department: row.department, isNurse: !!row.is_nurse, institutionId: row.institution_id,
+      practitionerPortalEnabled: row.practitioner_portal_enabled, practitionerIdentityId: row.practitioner_identity_id,
+      registrationNumber: row.registration_number, registrationExpiry: row.registration_expiry, hasEpc: !!row.epc_link,
+      registeringBody: row.registering_body, email: row.email,
     }
-    load()
-  }, [selectedInstitution])
+  }
 
   // A random id this browser keeps in localStorage so the app can tell
   // "have I seen this device before for this account" apart from
@@ -468,8 +473,12 @@ const mapped = (data||[]).map(s => ({
 
   // Finishes what used to be the whole of handlePinConfirm - split out
   // so a new, unrecognized device can run the OTP challenge in between
-  // "password was right" and "actually let them in."
-  function finishLogin() {
+  // "password was right" and "actually let them in." Takes an optional
+  // override because this can run synchronously right after setSelected
+  // (on first login) - React hasn't re-rendered yet at that point, so
+  // the `selected` closure variable here would still read as stale/null.
+  function finishLogin(staffOverride) {
+    const who = staffOverride || selected
     const deviceLabel = typeof navigator !== 'undefined' ? navigator.userAgent.slice(0,160) : null
     // Single device at a time - this login's session token overwrites
     // whatever was there before, which is what the previously-signed-in
@@ -479,17 +488,17 @@ const mapped = (data||[]).map(s => ({
     // until the table exists.
     const sessionToken = (typeof crypto!=='undefined' && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
     supabase.from('staff_sessions').upsert({
-      medsa_id: selected.id, session_token: sessionToken, device_label: deviceLabel, created_at: new Date().toISOString(),
+      medsa_id: who.id, session_token: sessionToken, device_label: deviceLabel, created_at: new Date().toISOString(),
     }, { onConflict: 'medsa_id' }).then(({ error: sessionErr }) => {
-      const withSession = { ...selected, sessionToken: sessionErr ? null : sessionToken }
+      const withSession = { ...who, sessionToken: sessionErr ? null : sessionToken }
       // Doctors and nurses are clinically tied to the speciality they were
       // onboarded under (set once by the practice manager in Staff) - that's
       // fixed, not something to pick again at every login. A practice
       // manager oversees the whole clinic, and general front desk (a
       // clinic_assistant who isn't a nurse) handles check-ins for every
       // doctor regardless of speciality, so both go straight in unscoped.
-      const isGeneralFrontDesk = selected.role==='clinic_assistant' && !selected.isNurse
-      if (selected.role==='admin' || isGeneralFrontDesk) {
+      const isGeneralFrontDesk = who.role==='clinic_assistant' && !who.isNurse
+      if (who.role==='admin' || isGeneralFrontDesk) {
         onLogin({ ...withSession, department: 'All departments' })
       } else {
         onLogin(withSession)
@@ -497,11 +506,12 @@ const mapped = (data||[]).map(s => ({
     })
   }
 
-  async function handleSendDeviceOtp() {
+  async function handleSendDeviceOtp(staffOverride) {
+    const who = staffOverride || selected
     setDeviceOtpSending(true)
     setDeviceOtpError(null)
     const res = await fetch('/api/staff/send_device_otp', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ medsaId: selected.id }),
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ medsaId: who.id }),
     })
     const data = await res.json()
     setDeviceOtpSending(false)
@@ -534,33 +544,39 @@ const mapped = (data||[]).map(s => ({
     setCheckingPin(true)
     // Real verification against a hashed password, server-side inside
     // Postgres - the actual password value is never stored in the
-    // database at all, only its one-way hash, and this function only
-    // ever returns true/false, never the hash itself.
-    const { data: ok } = await supabase.rpc('verify_staff_password', { p_medsa_id: selected.id, p_password: pin })
+    // database at all, only its one-way hash, and verify_clinicops_
+    // password_by_email only ever returns a matching row or nothing,
+    // never the hash itself. Replaces the old "click your name, then
+    // just enter a PIN" flow - email identifies the account, same as
+    // medical-scan's own login now works.
+    const { data: rows } = await supabase.rpc('verify_clinicops_password_by_email', {
+      p_institution_id: selectedInstitution.id, p_email: loginEmail.trim(), p_password: pin,
+    })
+    const row = rows?.[0]
     const deviceLabel = typeof navigator !== 'undefined' ? navigator.userAgent.slice(0,160) : null
     // Login audit log - both outcomes, for breach investigation. Never
     // awaited into the pass/fail decision itself and errors are ignored
     // (e.g. the table not existing yet) - a logging failure must never
     // be the reason someone can't sign in.
     supabase.from('staff_login_log').insert({
-      medsa_id: selected.id, full_name: selected.name, role: selected.role,
-      event: ok ? 'login_success' : 'login_failed', device_label: deviceLabel,
+      medsa_id: row?.medsa_id||null, full_name: row?.full_name||loginEmail.trim(), role: row?.role||null,
+      event: row ? 'login_success' : 'login_failed', device_label: deviceLabel,
     }).then(()=>{}).catch(()=>{})
-    if (!ok) { setCheckingPin(false); setPinError(true); return }
+    if (!row) { setCheckingPin(false); setPinError(true); return }
     setPinError(false)
+    const staffRow = staffFromVerifyRow(row)
+    setSelected(staffRow)
 
     // Real gap found live-testing: a bulk-imported temp password kept
     // working indefinitely - nothing ever forced a change away from it.
-    // Checked right after the password itself is confirmed right, before
-    // the device-trust check below, so the forced change is the very
-    // next thing that happens, not something deferred past login.
-    const { data: credRow } = await supabase.from('staff_credentials').select('must_change_password').eq('medsa_id', selected.id).maybeSingle()
-    if (credRow?.must_change_password) {
+    // The RPC above already returns must_change_password straight from
+    // the row it just matched, so no separate follow-up query is needed.
+    if (row.must_change_password) {
       setCheckingPin(false)
       setStage('force_password_change')
       return
     }
-    await continueLoginAfterPasswordVerified()
+    await continueLoginAfterPasswordVerified(staffRow)
   }
 
   // New-device check - fails OPEN: if the table doesn't exist yet, or
@@ -574,11 +590,12 @@ const mapped = (data||[]).map(s => ({
   // invalidating whatever the first click's code was. Shared by the
   // normal PIN path and the forced-password-change path below - both
   // land here once the real password (old or freshly chosen) is confirmed.
-  async function continueLoginAfterPasswordVerified() {
+  async function continueLoginAfterPasswordVerified(staffOverride) {
+    const who = staffOverride || selected
     const deviceId = getOrCreateDeviceId()
     if (deviceId) {
       const { data: trustRow, error: trustErr } = await supabase.from('staff_device_trust')
-        .select('id').eq('medsa_id', selected.id).eq('device_id', deviceId).maybeSingle()
+        .select('id').eq('medsa_id', who.id).eq('device_id', deviceId).maybeSingle()
       if (!trustErr && !trustRow) {
         // Check whether this account even has an email on file BEFORE
         // committing to the "enter your code" screen - previously both
@@ -586,20 +603,28 @@ const mapped = (data||[]).map(s => ({
         // code input box with nothing actually sent, and the real
         // NO_EMAIL_ON_FILE error was tucked underneath it instead of
         // being the whole story.
-        const sent = await handleSendDeviceOtp()
+        const sent = await handleSendDeviceOtp(who)
         setCheckingPin(false)
         setStage(sent?.status === 'NO_EMAIL_ON_FILE' ? 'device_no_email' : 'device_otp')
         return
       }
     }
     setCheckingPin(false)
-    finishLogin()
+    finishLogin(who)
   }
 
   const [forcedNewPassword,setForcedNewPassword]=useState('')
+  const [forcedConfirmPassword,setForcedConfirmPassword]=useState('')
   const [forcingPasswordChange,setForcingPasswordChange]=useState(false)
   const [forcePasswordError,setForcePasswordError]=useState(null)
+  const forcedPasswordsMismatch = forcedConfirmPassword.length>0 && forcedNewPassword!==forcedConfirmPassword
   async function handleForcePasswordChange() {
+    // Real gap found live-testing: no confirm field meant a typo in the
+    // new password here just quietly locked someone out of their own
+    // account (set, but not what they meant to type, with no way to
+    // notice before it's too late) - same confirm-password pattern
+    // medical-scan's own forced-change screen already uses.
+    if (!forcedNewPassword || forcedNewPassword!==forcedConfirmPassword) return
     setForcingPasswordChange(true); setForcePasswordError(null)
     // Real bug found live-testing: set_staff_password only ever writes
     // when pin_hash is still null (a one-time-onboarding guard) - it
@@ -613,7 +638,7 @@ const mapped = (data||[]).map(s => ({
     })
     const data = await res.json()
     if (data.status !== 'OK') { setForcingPasswordChange(false); setForcePasswordError(data.message || 'Could not set your new password - try a stronger one.'); return }
-    setForcingPasswordChange(false); setForcedNewPassword('')
+    setForcingPasswordChange(false); setForcedNewPassword(''); setForcedConfirmPassword('')
     await continueLoginAfterPasswordVerified()
   }
 
@@ -625,8 +650,7 @@ const mapped = (data||[]).map(s => ({
           <div style={{fontSize:'22px',fontWeight:700,color:C.text}}>Medsa Clinic</div>
           <div style={{fontSize:'13px',color:C.textSub,marginTop:'4px'}}>
             {stage==='institution'&&'Which clinic are you with?'}
-            {stage==='pick'&&'Select your account to sign in'}
-            {stage==='pin'&&'Enter your PIN'}
+            {stage==='login'&&`Sign in at ${selectedInstitution?.name||''}`}
             {stage==='force_password_change'&&'Set a new password'}
             {stage==='device_otp'&&'Verify this device'}
             {(stage==='forgot'||stage==='forgot_otp')&&'Reset your password'}
@@ -642,38 +666,16 @@ const mapped = (data||[]).map(s => ({
             ))}
           </div>
         )}
-        {loading&&<div style={{textAlign:'center',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
-        {!loading&&stage==='pick'&&(
-          <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
-            <div onClick={handleChangeInstitution} style={{fontSize:'12px',color:C.green,cursor:'pointer',marginBottom:'4px'}}>← Not {selectedInstitution?.name}?</div>
-            {staff.length===0&&<div style={{textAlign:'center',color:C.textMuted,fontSize:'13px',padding:'20px'}}>No staff onboarded yet — ask your Practice Manager to add you.</div>}
-            {staff.map(s=>(
-              <div key={s.id} onClick={()=>{setSelected(s);setStage('pin')}} style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'12px',padding:'14px 16px',display:'flex',alignItems:'center',gap:'12px',cursor:'pointer'}}>
-                <div style={{width:38,height:38,borderRadius:'10px',background:s.color+'22',color:s.color,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'14px',flexShrink:0}}>{s.name[0]}</div>
-                <div style={{flex:1}}>
-                  <div style={{fontSize:'14px',fontWeight:600}}>{s.name}</div>
-                  <div style={{fontSize:'12px',color:C.textSub}}>{s.roleLabel}</div>
-                </div>
-                <span style={{color:C.textMuted}}>{'\u203a'}</span>
-              </div>
-            ))}
-          </div>
-        )}
-        {stage==='pin'&&(
+        {stage==='login'&&(
           <div style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'14px',padding:'24px'}}>
-            <div style={{textAlign:'center',marginBottom:'18px'}}>
-              <div style={{width:52,height:52,borderRadius:'12px',background:selected.color+'22',color:selected.color,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:'18px',margin:'0 auto 10px'}}>{selected.name[0]}</div>
-              <div style={{fontSize:'15px',fontWeight:600}}>{selected.name}</div>
-              <div style={{fontSize:'12px',color:C.textSub}}>{selected.roleLabel}</div>
-            </div>
+            <div onClick={handleChangeInstitution} style={{fontSize:'12px',color:C.green,cursor:'pointer',marginBottom:'14px'}}>← Not {selectedInstitution?.name}?</div>
+            <input type="email" value={loginEmail} onChange={e=>{setLoginEmail(e.target.value);setPinError(false)}} placeholder="Email"
+              style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',marginBottom:'8px',boxSizing:'border-box'}}/>
             <input type="password" value={pin} onChange={e=>{setPin(e.target.value);setPinError(false)}} placeholder="Password"
-              onKeyDown={e=>e.key==='Enter'&&!checkingPin&&pin&&handlePinConfirm()}
-              style={{width:'100%',border:`0.5px solid ${pinError?C.red:C.border}`,borderRadius:'10px',padding:'12px',fontSize:'16px',textAlign:'center',marginBottom:pinError?'6px':'14px',boxSizing:'border-box'}}/>
-            {pinError&&<div style={{fontSize:'12px',color:C.red,textAlign:'center',marginBottom:'14px'}}>Incorrect password</div>}
-            <div style={{display:'flex',gap:'8px',marginBottom:'12px'}}>
-              <Btn style={{flex:1}} onClick={()=>{setSelected(null);setPin('');setPinError(false);setStage('pick')}}>Back</Btn>
-              <Btn variant="primary" style={{flex:1}} onClick={handlePinConfirm} disabled={checkingPin||!pin}>{checkingPin?'Checking...':'Sign in'}</Btn>
-            </div>
+              onKeyDown={e=>e.key==='Enter'&&!checkingPin&&loginEmail.trim()&&pin&&handlePinConfirm()}
+              style={{width:'100%',border:`0.5px solid ${pinError?C.red:C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',marginBottom:pinError?'6px':'14px',boxSizing:'border-box'}}/>
+            {pinError&&<div style={{fontSize:'12px',color:C.red,marginBottom:'14px'}}>Incorrect email or password.</div>}
+            <Btn variant="primary" style={{width:'100%',marginBottom:'12px'}} onClick={handlePinConfirm} disabled={checkingPin||!loginEmail.trim()||!pin}>{checkingPin?'Checking...':'Sign in'}</Btn>
             <div onClick={()=>{setForgotError(null);setStage('forgot')}} style={{fontSize:'12px',color:C.green,textAlign:'center',cursor:'pointer'}}>Forgot password?</div>
           </div>
         )}
@@ -682,10 +684,13 @@ const mapped = (data||[]).map(s => ({
             <div style={{fontSize:'14px',fontWeight:600,marginBottom:'6px',textAlign:'center'}}>Choose your own password</div>
             <div style={{fontSize:'12px',color:C.textSub,marginBottom:'18px',textAlign:'center',lineHeight:1.5}}>This account is still using its one-time temporary password - set a real one of your own to continue.</div>
             <input type="password" value={forcedNewPassword} onChange={e=>{setForcedNewPassword(e.target.value);setForcePasswordError(null)}} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)"
-              onKeyDown={e=>e.key==='Enter'&&!forcingPasswordChange&&forcedNewPassword&&handleForcePasswordChange()}
-              style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',textAlign:'center',marginBottom:'14px',boxSizing:'border-box'}}/>
+              style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',textAlign:'center',marginBottom:'10px',boxSizing:'border-box'}}/>
+            <input type="password" value={forcedConfirmPassword} onChange={e=>{setForcedConfirmPassword(e.target.value);setForcePasswordError(null)}} placeholder="Confirm password"
+              onKeyDown={e=>e.key==='Enter'&&!forcingPasswordChange&&forcedNewPassword&&!forcedPasswordsMismatch&&forcedConfirmPassword&&handleForcePasswordChange()}
+              style={{width:'100%',border:`0.5px solid ${forcedPasswordsMismatch?C.red:C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',textAlign:'center',marginBottom:forcedPasswordsMismatch?'6px':'14px',boxSizing:'border-box'}}/>
+            {forcedPasswordsMismatch&&<div style={{fontSize:'12px',color:C.red,textAlign:'center',marginBottom:'8px'}}>Passwords don't match.</div>}
             {forcePasswordError&&<div style={{fontSize:'12px',color:C.red,textAlign:'center',marginBottom:'14px'}}>{forcePasswordError}</div>}
-            <Btn variant="primary" style={{width:'100%'}} onClick={handleForcePasswordChange} disabled={forcingPasswordChange||!forcedNewPassword}>{forcingPasswordChange?'Saving…':'Set password & continue'}</Btn>
+            <Btn variant="primary" style={{width:'100%'}} onClick={handleForcePasswordChange} disabled={forcingPasswordChange||!forcedNewPassword||!forcedConfirmPassword||forcedPasswordsMismatch}>{forcingPasswordChange?'Saving…':'Set password & continue'}</Btn>
           </div>
         )}
         {stage==='device_otp'&&(
@@ -698,7 +703,7 @@ const mapped = (data||[]).map(s => ({
               style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'16px',textAlign:'center',marginBottom:'14px',boxSizing:'border-box'}}/>
             {deviceOtpError&&<div style={{fontSize:'12px',color:C.red,textAlign:'center',marginBottom:'14px'}}>{deviceOtpError}</div>}
             <div style={{display:'flex',gap:'8px',marginBottom:'12px'}}>
-              <Btn style={{flex:1}} onClick={()=>{setStage('pin');setDeviceOtpCode('');setDeviceOtpError(null);setDeviceMaskedEmail(null);setDeviceDevCode(null)}}>Back</Btn>
+              <Btn style={{flex:1}} onClick={()=>{setStage('login');setDeviceOtpCode('');setDeviceOtpError(null);setDeviceMaskedEmail(null);setDeviceDevCode(null)}}>Back</Btn>
               <Btn variant="primary" style={{flex:1}} onClick={handleVerifyDeviceOtp} disabled={deviceOtpVerifying||!deviceOtpCode}>{deviceOtpVerifying?'Verifying...':'Verify'}</Btn>
             </div>
             <div onClick={handleSendDeviceOtp} style={{fontSize:'12px',color:C.green,textAlign:'center',cursor:'pointer'}}>{deviceOtpSending?'Sending…':'Resend code'}</div>
@@ -708,16 +713,16 @@ const mapped = (data||[]).map(s => ({
           <div style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'14px',padding:'24px'}}>
             <div style={{fontSize:'14px',fontWeight:600,marginBottom:'6px',textAlign:'center'}}>New device for {selected.name}</div>
             <div style={{fontSize:'12px',color:C.amber,textAlign:'center',marginBottom:'18px',lineHeight:1.5}}>{'⚠'} {deviceNoEmailMessage}</div>
-            <Btn style={{width:'100%'}} onClick={()=>{setStage('pin');setDeviceNoEmailMessage(null)}}>Back</Btn>
+            <Btn style={{width:'100%'}} onClick={()=>{setStage('login');setDeviceNoEmailMessage(null)}}>Back</Btn>
           </div>
         )}
         {stage==='forgot'&&(
           <div style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'14px',padding:'24px'}}>
-            <div style={{fontSize:'14px',fontWeight:600,marginBottom:'6px',textAlign:'center'}}>Reset {selected.name}'s password</div>
+            <div style={{fontSize:'14px',fontWeight:600,marginBottom:'6px',textAlign:'center'}}>Reset {selected?.name || 'your'} password</div>
             <div style={{fontSize:'12px',color:C.textSub,marginBottom:'18px',textAlign:'center',lineHeight:1.5}}>We'll send a one-time code to the email on file for this account.</div>
             {forgotError&&<div style={{fontSize:'12px',color:C.red,textAlign:'center',marginBottom:'14px'}}>{forgotError}</div>}
             <div style={{display:'flex',gap:'8px'}}>
-              <Btn style={{flex:1}} onClick={()=>{setStage('pin');setForgotError(null)}}>Back</Btn>
+              <Btn style={{flex:1}} onClick={()=>{setStage('login');setForgotError(null)}}>Back</Btn>
               <Btn variant="primary" style={{flex:1}} onClick={handleForgotPassword} disabled={forgotSending}>{forgotSending?'Sending…':'Send code'}</Btn>
             </div>
           </div>
@@ -731,13 +736,13 @@ const mapped = (data||[]).map(s => ({
               <input type="password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} placeholder="New password (8+ chars, 1 number, 1 capital, 1 special)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px',fontSize:'14px',textAlign:'center',marginBottom:'14px',boxSizing:'border-box'}}/>
               {forgotError&&<div style={{fontSize:'12px',color:C.red,textAlign:'center',marginBottom:'14px'}}>{forgotError}</div>}
               <div style={{display:'flex',gap:'8px'}}>
-                <Btn style={{flex:1}} onClick={()=>{setStage('pin');setOtpCode('');setNewPassword('');setForgotError(null)}}>Cancel</Btn>
+                <Btn style={{flex:1}} onClick={()=>{setStage('login');setOtpCode('');setNewPassword('');setForgotError(null)}}>Cancel</Btn>
                 <Btn variant="primary" style={{flex:1}} onClick={handleResetPassword} disabled={resetting||!otpCode||!newPassword}>{resetting?'Resetting…':'Reset password'}</Btn>
               </div>
             </>:<>
               <div style={{fontSize:'14px',fontWeight:600,marginBottom:'8px',textAlign:'center',color:C.green}}>✓ Password reset</div>
               <div style={{fontSize:'12px',color:C.textSub,marginBottom:'18px',textAlign:'center'}}>Sign in with your new password.</div>
-              <Btn variant="primary" style={{width:'100%'}} onClick={()=>{setStage('pin');setOtpCode('');setNewPassword('');setPin('');setResetDone(false)}}>Continue</Btn>
+              <Btn variant="primary" style={{width:'100%'}} onClick={()=>{setStage('login');setOtpCode('');setNewPassword('');setPin('');setResetDone(false)}}>Continue</Btn>
             </>}
           </div>
         )}
@@ -746,7 +751,7 @@ const mapped = (data||[]).map(s => ({
   )
 }
 
-function Sidebar({ screen, setScreen, staffMember, onLogout, navItems }) {
+function Sidebar({ screen, setScreen, staffMember, onLogout, navItems, otherClinics=[], onSwitchClinic }) {
   return (
     <div style={{width:220,flexShrink:0,background:C.cream,borderRight:`0.5px solid ${C.border}`,display:'flex',flexDirection:'column',height:'100vh',position:'sticky',top:0}}>
       <div style={{padding:'20px 18px',borderBottom:`0.5px solid ${C.border}`}}>
@@ -770,6 +775,12 @@ function Sidebar({ screen, setScreen, staffMember, onLogout, navItems }) {
             <div style={{fontSize:'11px',color:C.textSub}}>{staffMember.roleLabel}{staffMember.department&&staffMember.department!=='All departments'&&` · ${staffMember.department}`}</div>
           </div>
         </div>
+        {otherClinics.length>0&&<div style={{marginBottom:'8px'}}>
+          <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'4px'}}>Also works at:</div>
+          {otherClinics.map(c=>(
+            <div key={c.institutionId} onClick={()=>onSwitchClinic(c)} style={{fontSize:'11px',color:C.green,cursor:'pointer',padding:'4px 0'}}>{'\u21c4'} Switch to {c.name}</div>
+          ))}
+        </div>}
         <Btn style={{width:'100%',fontSize:'12px'}} onClick={onLogout}>Sign out</Btn>
         {/* Visible proof of which deployed commit this browser tab is
             actually running, not just when it was last reloaded - a
@@ -4576,8 +4587,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
   const [newOtherScheme,setNewOtherScheme]=useState('')
   const [onboardError,setOnboardError]=useState(null)
   const [bulkImportResult,setBulkImportResult]=useState(null)
-  const [newPin,setNewPin]=useState('')
-  const [newPinConfirm,setNewPinConfirm]=useState('')
+  const [onboardResult,setOnboardResult]=useState(null)
   const [uploadedDocUrl,setUploadedDocUrl]=useState(null)
   const [uploadedDocName,setUploadedDocName]=useState(null)
   const [uploading,setUploading]=useState(false)
@@ -4715,11 +4725,21 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       // on (doctor/nurse with a real e-PC link) - a bulk-imported front
       // desk or admin row never shows up there, so don't tell them it does.
       const scanAccess = (row.role==='doctor' || rowIsNurse) && !!row.epc_link?.trim()
+      // Per your call: ClinicOps and medical-scan no longer share one
+      // password - a scan-eligible hire gets a second, separate one-time
+      // temp password just for medical-scan (set_staff_scan_password is
+      // its own one-time-write guard, same shape as set_staff_password
+      // but on scan_pin_hash).
+      let scanTempPassword = null
+      if (scanAccess) {
+        scanTempPassword = generateTempPassword()
+        await supabase.rpc('set_staff_scan_password', { p_medsa_id: medsaId, p_new_password: scanTempPassword })
+      }
       fetch('/api/staff/send_onboarding_email', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ email: row.email.trim(), fullName: row.full_name, medsaId, tempPassword, scanAccess }),
+        body: JSON.stringify({ email: row.email.trim(), fullName: row.full_name, medsaId, tempPassword, scanAccess, scanTempPassword }),
       }).catch(()=>{})
-      newLogins.push({ name: row.full_name, medsaId, tempPassword })
+      newLogins.push({ name: row.full_name, medsaId, tempPassword, scanTempPassword })
       imported++
     }
     setBulkImportResult({ imported, skipped: skippedRows.length, skippedRows, total: rows.length, newLogins })
@@ -4732,13 +4752,7 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
     // which field was the problem.
     if (!newFirstName) { setOnboardError('First name is required.'); return }
     if (!newDept) { setOnboardError('Department is required.'); return }
-    if (!newPin) { setOnboardError('A password is required.'); return }
-    if (!newEmail?.trim()) { setOnboardError('Email is required - it\'s how this person resets their own password later.'); return }
-    if (newPin.length < 8) { setOnboardError('Password must be at least 8 characters.'); return }
-    if (!/[0-9]/.test(newPin)) { setOnboardError('Password must contain at least one number.'); return }
-    if (!/[A-Z]/.test(newPin)) { setOnboardError('Password must contain at least one capital letter.'); return }
-    if (!/[^A-Za-z0-9]/.test(newPin)) { setOnboardError('Password must contain at least one special character.'); return }
-    if (newPin !== newPinConfirm) { setOnboardError('Password and confirmation don\'t match.'); return }
+    if (!newEmail?.trim()) { setOnboardError('Email is required - it\'s how this person gets their temp password and resets it later.'); return }
     if (newRole==='doctor' && !newDob) { setOnboardError('Date of birth is required for a doctor account.'); return }
     // Real bug this fixes: the Onboard button was silently DISABLED
     // (not clickable at all, no message) whenever this checkbox wasn't
@@ -4801,15 +4815,31 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
       verification_status:'verified',
       practitioner_portal_enabled: newRole==='doctor' || (newRole==='clinic_assistant' && newIsNurse),
       practitioner_portal_granted_by: 'onboarding', practitioner_portal_granted_at: new Date().toISOString(),
+      // Per your call: unified with bulk CSV import's mechanism instead
+      // of the practice manager typing a password in themselves - a
+      // real, random one-time temp password generated and emailed here
+      // too, forced change on first login, same as every other
+      // onboarding path.
+      must_change_password: true,
     })
     if (onboardErr) { setSaving(false); setOnboardError(onboardErr.message); return }
-    // Real hashing happens here, server-side inside Postgres - the plain
-    // password entered above is never written to any column directly.
-    const { error: pwErr } = await supabase.rpc('set_staff_password', { p_medsa_id: newMedsaId, p_new_password: newPin })
+    const tempPassword = generateTempPassword()
+    const { error: pwErr } = await supabase.rpc('set_staff_password', { p_medsa_id: newMedsaId, p_new_password: tempPassword })
+    if (pwErr) { setSaving(false); setOnboardError(`Staff created, but setting password failed: ${pwErr.message}`); return }
+    const scanAccess = (newRole==='doctor' || newIsNurse) && !!newEpcLink?.trim()
+    let scanTempPassword = null
+    if (scanAccess) {
+      scanTempPassword = generateTempPassword()
+      await supabase.rpc('set_staff_scan_password', { p_medsa_id: newMedsaId, p_new_password: scanTempPassword })
+    }
+    fetch('/api/staff/send_onboarding_email', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ email: newEmail.trim(), fullName: `${newFirstName}${newLastName?' '+newLastName:''}`, medsaId: newMedsaId, tempPassword, scanAccess, scanTempPassword }),
+    }).catch(()=>{})
     setSaving(false)
-    if (pwErr) { setOnboardError(`Staff created, but setting password failed: ${pwErr.message}`); return }
+    setOnboardResult({ name: `${newFirstName}${newLastName?' '+newLastName:''}`, tempPassword, scanTempPassword })
     setShowOnboard(false)
-    setNewFirstName('');setNewLastName('');setNewEmail('');setNewDept('');setNewReg('');setNewExpiry('');setNewDisciplinary('clear');setNewPin('');setNewPinConfirm('');setUploadedDocUrl(null);setUploadedDocName(null)
+    setNewFirstName('');setNewLastName('');setNewEmail('');setNewDept('');setNewReg('');setNewExpiry('');setNewDisciplinary('clear');setUploadedDocUrl(null);setUploadedDocName(null)
     setNewSex('');setNewDob('');setNewEpcLink('');setNewHkid('');setNewIsNurse(false);setNewMchkDeclared(false);setNewSchemes([]);setNewOtherScheme('');setNewRegisteringBody('')
     load()
   }
@@ -4858,14 +4888,14 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
         {'\u2191'} Bulk import staff CSV
         <input type="file" accept=".csv" onChange={handleStaffBulkFile} style={{display:'none'}}/>
       </label>
-      <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'16px'}}>Requires full_name, email (used for password reset), role (doctor / clinic_assistant / admin), department per row (doctors also require date_of_birth). Doctors and nurse-flagged clinic assistants also require epc_link and hkid - together these are the real identity match: if the same HKID + e-PC is already on file from another clinic, this links to that same practitioner instead of creating a disconnected new one, so they log in once and switch clinics. Add is_nurse (true/false) for a clinic_assistant who's also a credentialed nurse. Everyone imported gets their own real, hashed, random one-time temporary password (shown below after import) - each person changes it themselves once they can log in. Doctors still confirm their own MCHK declaration individually; this is never set on their behalf. Staff without an e-PC (not a doctor or nurse) are onboarded separately by Medsa directly with their own generated QR code.</div>
+      <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'16px'}}>Requires full_name, email (used for password reset), role (doctor / clinic_assistant / admin), department per row (doctors also require date_of_birth). Doctors and nurse-flagged clinic assistants also require epc_link and hkid - together these are the real identity match: if the same HKID + e-PC is already on file from another clinic, this links to that same practitioner instead of creating a disconnected new one, so they log in once and switch clinics. Add is_nurse (true/false) for a clinic_assistant who's also a credentialed nurse. Everyone imported gets their own real, hashed, random one-time temporary password for ClinicOps (shown below after import) - doctors and e-PC-linked nurses get a second, separate one-time temp password for medical-scan too, since the two no longer share one password. Each person changes their own password(s) themselves once they can log in. Doctors still confirm their own MCHK declaration individually; this is never set on their behalf. Staff without an e-PC (not a doctor or nurse) are onboarded separately by Medsa directly with their own generated QR code.</div>
       {bulkImportResult&&<div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'10px',padding:'10px 14px',marginBottom:'16px',fontSize:'12px',color:C.green}}>
         Staff import: {bulkImportResult.imported} of {bulkImportResult.total} rows imported{bulkImportResult.skipped>0?`, ${bulkImportResult.skipped} skipped`:''}.
         {bulkImportResult.skippedRows?.length>0&&<div style={{marginTop:'4px'}}>Skipped: {bulkImportResult.skippedRows.join(', ')}</div>}
         {bulkImportResult.newLogins?.length>0&&<div style={{marginTop:'8px'}}>
           <div style={{fontWeight:600,marginBottom:'4px'}}>One-time temporary passwords - write these down, they won't be shown again. Also emailed directly to each new hire where an email address was given (best-effort - if no email provider is connected yet, that part silently no-ops and this list is the real handoff):</div>
           {bulkImportResult.newLogins.map(l=>(
-            <div key={l.medsaId}>{l.name} ({l.medsaId}): {l.tempPassword}</div>
+            <div key={l.medsaId}>{l.name} ({l.medsaId}): ClinicOps {l.tempPassword}{l.scanTempPassword?` · medical-scan ${l.scanTempPassword}`:''}</div>
           ))}
         </div>}
       </div>}
@@ -4936,9 +4966,6 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
             <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>e.target.files[0]&&handleDocUpload(e.target.files[0])}/>
           </label>
           {uploading&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px'}}>Uploading…</div>}
-          <input type="password" value={newPin} onChange={e=>setNewPin(e.target.value)} placeholder="Password (8+ chars, 1 number, 1 capital, 1 special)" style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box'}}/>
-          <input type="password" value={newPinConfirm} onChange={e=>setNewPinConfirm(e.target.value)} placeholder="Confirm password" style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box',border:newPinConfirm&&newPinConfirm!==newPin?`1px solid ${C.red}`:undefined}}/>
-          {newPinConfirm&&newPinConfirm!==newPin&&<div style={{fontSize:'11px',color:C.red,marginTop:'-6px',marginBottom:'10px'}}>Passwords don't match.</div>}
           <select value={newDisciplinary} onChange={e=>setNewDisciplinary(e.target.value)} style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'14px'}}>
             <option value="clear">Disciplinary: Clear</option>
             <option value="flagged">Disciplinary: Flagged</option>
@@ -4960,6 +4987,9 @@ function PracticeManagerStaffScreen({ staffMember, institutionId }) {
             <div style={{fontSize:'10px',color:C.textMuted,marginTop:'6px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet.</div>
           </div>}
           {onboardError&&<div style={{fontSize:'12px',color:C.red,marginBottom:'10px',padding:'8px 10px',background:C.redLight,borderRadius:'8px'}}>{onboardError}</div>}
+          {onboardResult&&<div style={{fontSize:'12px',color:C.green,marginBottom:'10px',padding:'8px 10px',background:C.greenXLight,borderRadius:'8px',lineHeight:1.5}}>
+            {onboardResult.name} onboarded. One-time temp password - ClinicOps: <b>{onboardResult.tempPassword}</b>{onboardResult.scanTempPassword?<> · medical-scan: <b>{onboardResult.scanTempPassword}</b></>:null}. Also emailed where possible (best-effort).
+          </div>}
           <div style={{display:'flex',gap:'8px'}}>
             <button onClick={()=>setShowOnboard(false)} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',cursor:'pointer'}}>Cancel</button>
             {/* Real bug this fixes: this button used to be disabled outright
@@ -9061,6 +9091,31 @@ function ClaimsScreen({ onNavPayment, institutionId }) {
 export default function ClinicOpsApp() {
   const [staffMember,setStaffMember]=useState(null)
   const [kickedOutMessage,setKickedOutMessage]=useState(null)
+  // Per your call to unify cross-clinic login: a doctor/nurse who works
+  // at more than one clinic has a separate staff_credentials row (and
+  // separate password) per clinic, linked by the same practitioner_
+  // identity_id - this finds their OTHER active rows once signed in, so
+  // "switch clinic" can jump straight to that clinic's login instead of
+  // searching for it again from scratch.
+  const [otherClinics,setOtherClinics]=useState([])
+  const [presetLogin,setPresetLogin]=useState(null)
+  useEffect(() => {
+    if (!staffMember?.practitionerIdentityId) { setOtherClinics([]); return }
+    let cancelled = false
+    async function load() {
+      const { data: rows } = await supabase.from('staff_credentials')
+        .select('institution_id, email')
+        .eq('practitioner_identity_id', staffMember.practitionerIdentityId)
+        .eq('status', 'active').neq('institution_id', staffMember.institutionId)
+      if (!rows?.length || cancelled) { if (!cancelled) setOtherClinics([]); return }
+      const ids = [...new Set(rows.map(r=>r.institution_id))]
+      const { data: insts } = await supabase.from('institutions').select('id,name').in('id', ids)
+      if (cancelled) return
+      setOtherClinics(rows.map(r => ({ institutionId: r.institution_id, email: r.email, name: insts?.find(i=>i.id===r.institution_id)?.name || 'Another clinic' })))
+    }
+    load()
+    return () => { cancelled = true }
+  }, [staffMember?.practitionerIdentityId, staffMember?.institutionId])
   // Declared early - loadTaskBoard (below) and its effect reference
   // institutionId in their dependency array, which runs synchronously on
   // every render; a real bug this fixes: institutionId used to be
@@ -9762,13 +9817,19 @@ export default function ClinicOpsApp() {
     {key:'help', icon:'help', label:'Help', roles:['admin','clinic_assistant','doctor']},
   ]
 
-  if (!staffMember) return <StaffLogin kickedOutMessage={kickedOutMessage} onLogin={(s)=>{setKickedOutMessage(null);setStaffMember(s);setScreen(s.role==='doctor'?'mypatients':s.role==='clinic_assistant'?'checkin':'overview')}}/>
+  if (!staffMember) return <StaffLogin kickedOutMessage={kickedOutMessage} presetLogin={presetLogin} onLogin={(s)=>{setKickedOutMessage(null);setPresetLogin(null);setStaffMember(s);setScreen(s.role==='doctor'?'mypatients':s.role==='clinic_assistant'?'checkin':'overview')}}/>
 
   const navItems = allNavItems.filter(item=>item.roles.includes(staffMember.role) && (!item.portalOnly || staffMember.practitionerPortalEnabled))
 
   return (
     <div style={{display:'flex',minHeight:'100vh',background:C.beige,fontFamily:'system-ui, -apple-system, sans-serif'}}>
-      <Sidebar screen={screen} setScreen={setScreen} staffMember={staffMember} navItems={navItems} onLogout={()=>{
+      <Sidebar screen={screen} setScreen={setScreen} staffMember={staffMember} navItems={navItems} otherClinics={otherClinics}
+        onSwitchClinic={(clinic)=>{
+          if (staffMember?.id) supabase.from('staff_sessions').delete().eq('medsa_id', staffMember.id).eq('session_token', staffMember.sessionToken||'').then(()=>{})
+          setPresetLogin({ institution: { id: clinic.institutionId, name: clinic.name }, email: clinic.email })
+          setStaffMember(null);setScreen('overview')
+        }}
+        onLogout={()=>{
         // Best-effort - clears this device's session row so it doesn't
         // linger as "the active device" for this account after a real
         // logout. Not awaited into the logout itself; a failure here
