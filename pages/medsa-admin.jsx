@@ -1657,7 +1657,7 @@ function ScanDomainsTab() {
     setLoading(true)
     const [{ data: d }, { data: a }] = await Promise.all([
       supabase.from('contracted_scan_domains').select('*').order('created_at',{ascending:false}),
-      supabase.from('institution_accounts').select('id, contracted_scan_domain_id, login_identifier, must_reset_password'),
+      supabase.from('institution_accounts').select('id, contracted_scan_domain_id, login_identifier, must_reset_password, status'),
     ])
     setDomains(d||[])
     setAccounts(a||[])
@@ -1689,8 +1689,36 @@ function ScanDomainsTab() {
     load()
   }
 
+  // Real gap caught live-testing: deactivating a row here used to be a
+  // no-op for a contracted_institution's own login/roster (it only ever
+  // gated the older email-domain OTP track) - an admin could pull a
+  // contract here and the institution's self-serve login plus every
+  // already-imported staff member would keep working indefinitely.
+  // Deactivating now suspends that institution's own login (and kicks
+  // any live session, same as a password change does) and offboards its
+  // current staff exactly like the institution's own "Remove" action
+  // does per-person - one-way, so re-activating only restores the
+  // institution's own login, never staff that were already offboarded.
   async function toggleActive(d) {
-    await supabase.from('contracted_scan_domains').update({ active: !d.active }).eq('id', d.id)
+    const activating = !d.active
+    await supabase.from('contracted_scan_domains').update({ active: activating }).eq('id', d.id)
+    const { data: linkedAccounts } = await supabase.from('institution_accounts').select('id, institution_id').eq('contracted_scan_domain_id', d.id)
+    if (activating) {
+      for (const acc of linkedAccounts || []) {
+        await supabase.from('institution_accounts').update({ status: 'active' }).eq('id', acc.id)
+      }
+    } else {
+      for (const acc of linkedAccounts || []) {
+        await supabase.from('institution_accounts').update({ status: 'suspended', current_session_token: null }).eq('id', acc.id)
+        if (acc.institution_id) {
+          const { data: activeStaff } = await supabase.from('staff_credentials').select('medsa_id').eq('institution_id', acc.institution_id).eq('institution_source', 'contracted_institution').eq('status', 'active')
+          for (const s of activeStaff || []) {
+            await supabase.from('staff_credentials').update({ status: 'removed' }).eq('medsa_id', s.medsa_id)
+            await supabase.from('medical_scan_sessions').delete().eq('medsa_id', s.medsa_id).eq('kind', 'institution_staff')
+          }
+        }
+      }
+    }
     load()
   }
 
@@ -1792,7 +1820,7 @@ function ScanDomainsTab() {
               }
               const account = accounts.find(a => a.contracted_scan_domain_id === d.id)
               if (account) {
-                return <div style={{marginTop:'8px',fontSize:'11px',color:C.textMuted}}>Institution login: <b>{account.login_identifier}</b>{account.must_reset_password?' (still on temp password)':''}</div>
+                return <div style={{marginTop:'8px',fontSize:'11px',color:account.status!=='active'?C.red:C.textMuted}}>Institution login: <b>{account.login_identifier}</b>{account.must_reset_password?' (still on temp password)':''}{account.status!=='active'?` - ${account.status}, staff access revoked`:''}</div>
               }
               if (creatingLoginFor === d.id) {
                 return (
@@ -2076,7 +2104,14 @@ function ClinicsTab() {
   const [saving, setSaving] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [result, setResult] = useState(null)
-  const [form, setForm] = useState({ name:'', medicineType:'western', businessRegNumber:'', orphfCode:'', phone:'', address:'', adminName:'', adminEmail:'', contractExpiryDate:'', schemes:[], otherScheme:'' })
+  const [form, setForm] = useState({ name:'', medicineType:'western', businessRegNumber:'', orphfCode:'', phone:'', address:'', adminName:'', adminEmail:'', contractExpiryDate:'', schemes:[], otherSchemes:[] })
+  const [otherSchemeInput, setOtherSchemeInput] = useState('')
+  function addOtherScheme() {
+    const v = otherSchemeInput.trim()
+    if (!v || form.otherSchemes.some(s => s.toLowerCase() === v.toLowerCase())) return
+    setForm(f => ({ ...f, otherSchemes: [...f.otherSchemes, v] }))
+    setOtherSchemeInput('')
+  }
   const [renewingId, setRenewingId] = useState(null)
   const [renewDate, setRenewDate] = useState('')
   // Real gap found live-testing: nothing stopped onboarding a second
@@ -2291,6 +2326,12 @@ function ClinicsTab() {
       verification = await res.json()
       setVerifying(false)
     }
+    // Fold in anything still sitting unadded in the text box too, so
+    // typing a scheme but forgetting to tap "+ Add" before submitting
+    // doesn't silently lose it.
+    const pendingTyped = otherSchemeInput.trim()
+    const allOtherSchemes = pendingTyped && !form.otherSchemes.some(s => s.toLowerCase() === pendingTyped.toLowerCase()) ? [...form.otherSchemes, pendingTyped] : form.otherSchemes
+    const allSchemes = [...form.schemes, ...allOtherSchemes]
     const { data: institution, error: instErr } = await supabase.from('institutions').insert({
       name: form.name.trim(), medicine_type: form.medicineType,
       onboarding_status: 'pending', created_by_name: form.adminName.trim(), created_by_email: form.adminEmail.trim(),
@@ -2299,8 +2340,7 @@ function ClinicsTab() {
       verification_status: verification.overall_status || verification.status || 'unchecked',
       contract_start_date: new Date().toISOString().slice(0,10),
       contract_expiry_date: form.contractExpiryDate || null,
-      government_schemes: (form.otherScheme.trim() ? [...form.schemes, form.otherScheme.trim()] : form.schemes).length
-        ? (form.otherScheme.trim() ? [...form.schemes, form.otherScheme.trim()] : form.schemes) : null,
+      government_schemes: allSchemes.length ? allSchemes : null,
     }).select('id').maybeSingle()
     if (instErr) { setResult({ error: instErr.message }); setSaving(false); return }
 
@@ -2323,7 +2363,8 @@ function ClinicsTab() {
     setResult({ medsaId, tempPassword, verified: verification.overall_status==='verified' })
     setSaving(false)
     setCreating(false)
-    setForm({ name:'', medicineType:'western', businessRegNumber:'', orphfCode:'', phone:'', address:'', adminName:'', adminEmail:'', contractExpiryDate:'', schemes:[], otherScheme:'' })
+    setForm({ name:'', medicineType:'western', businessRegNumber:'', orphfCode:'', phone:'', address:'', adminName:'', adminEmail:'', contractExpiryDate:'', schemes:[], otherSchemes:[] })
+    setOtherSchemeInput('')
     load()
   }
 
@@ -2420,9 +2461,22 @@ function ClinicsTab() {
             </label>
           ))}
         </div>
-        <input value={form.otherScheme} onChange={e=>setForm(f=>({...f,otherScheme:e.target.value}))} placeholder="Other scheme not listed above (optional)"
-          style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'4px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
-        <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'10px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet. Nothing checks that a clinic is actually enrolled in whatever it ticks (or types into "Other") - purely self-declared until real per-scheme verification exists.</div>
+        <div style={{display:'flex',gap:'8px',marginBottom:'8px'}}>
+          <input value={otherSchemeInput} onChange={e=>setOtherSchemeInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addOtherScheme()}}} placeholder="Other scheme not listed above (optional)"
+            style={{flex:1,padding:'10px',fontSize:'13px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
+          <button type="button" onClick={addOtherScheme} disabled={!otherSchemeInput.trim()} style={{padding:'0 16px',border:`0.5px solid ${C.border}`,borderRadius:'8px',background:otherSchemeInput.trim()?C.green:C.card,color:otherSchemeInput.trim()?'#fff':C.textMuted,fontSize:'13px',fontWeight:600,cursor:otherSchemeInput.trim()?'pointer':'default'}}>+ Add</button>
+        </div>
+        {form.otherSchemes.length>0 && (
+          <div style={{display:'flex',flexWrap:'wrap',gap:'6px',marginBottom:'8px'}}>
+            {form.otherSchemes.map(s=>(
+              <span key={s} style={{fontSize:'11px',padding:'4px 10px',borderRadius:'20px',background:C.greenLight,color:C.green,fontWeight:600,display:'flex',alignItems:'center',gap:'6px'}}>
+                {s}
+                <span onClick={()=>setForm(f=>({...f,otherSchemes:f.otherSchemes.filter(x=>x!==s)}))} style={{cursor:'pointer',fontWeight:700}}>&times;</span>
+              </span>
+            ))}
+          </div>
+        )}
+        <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'10px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet. Nothing checks that a clinic is actually enrolled in whatever it ticks (or adds under "Other") - purely self-declared until real per-scheme verification exists.</div>
         {dupNameWarning&&<div style={{background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'8px',padding:'10px 12px',marginBottom:'10px',fontSize:'12px',color:C.amber,lineHeight:1.5}}>⚠ A clinic named "{dupNameWarning}" already exists. The sign-in screen can't tell two same-named clinics apart, so whoever logs in might land on the wrong one. Only continue if this is genuinely a second, different clinic.</div>}
         <div style={{display:'flex',gap:'8px'}}>
           <button onClick={()=>{setCreating(false);setDupNameWarning(null)}} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',fontSize:'13px',cursor:'pointer'}}>Cancel</button>
