@@ -683,13 +683,16 @@ function AccountActionRequestsTab() {
   )
 }
 
-// Self-registered agents (pages/agent-signup.jsx) land here pending
-// review - the claimed license number gets checked against the HK
-// Insurance Authority's own public Register of Licensed Insurance
-// Intermediaries (iir.ia.org.hk), which has no public API, so this is a
-// real human lookup, not automated. Existing agents (onboarded the old
-// way, by an insurer/team) are already backfilled 'verified' and never
-// show up here.
+// Cold self-signup (pages/agent-signup.jsx) is archived per your call -
+// an agent with no insurer relationship has no use on the platform.
+// This tab is left defined/untouched (frozen, not deleted) for any
+// agent that's still 'pending' from before that change, or if a future
+// path ever lands one here again - the claimed license number gets
+// checked against the HK Insurance Authority's own public Register of
+// Licensed Insurance Intermediaries (iir.ia.org.hk), which has no public
+// API, so this is a real human lookup, not automated. Agents onboarded
+// by an insurer/team (the one real path now) are already 'verified' on
+// creation and never show up here.
 function AgentVerificationTab() {
   const [agents, setAgents] = useState([])
   const [recentlyDecided, setRecentlyDecided] = useState([])

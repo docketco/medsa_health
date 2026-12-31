@@ -149,7 +149,7 @@ function AgentLogin({ onLogin }) {
           {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{error}</div>}
           <Btn variant="primary" style={{width:'100%'}} onClick={handleLogin} disabled={checking||!email||!password}>{checking?'Checking\u2026':'Sign in'}</Btn>
         </div>
-        <div style={{fontSize:'11px',color:C.textMuted,textAlign:'center',marginTop:'16px',lineHeight:1.5}}>No account yet? <a href="/agent-signup" style={{color:C.green}}>Sign up here</a> - your institution or team lead can still onboard you directly too.</div>
+        <div style={{fontSize:'11px',color:C.textMuted,textAlign:'center',marginTop:'16px',lineHeight:1.5}}>No account yet? Ask the insurer or team you work with to add you - self-serve sign-up is no longer available.</div>
       </div>
     </div>
   )
