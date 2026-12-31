@@ -798,6 +798,19 @@ function PartnersTab() {
   const [managingPlansFor, setManagingPlansFor] = useState(null)
   const [renewingId, setRenewingId] = useState(null)
   const [renewDate, setRenewDate] = useState('')
+  const [historyOpenId, setHistoryOpenId] = useState(null)
+  const [historyEntries, setHistoryEntries] = useState({})
+  async function viewInsurerContract(path) {
+    const { data } = await supabase.storage.from('partner-contracts').createSignedUrl(path, 300)
+    if (data?.signedUrl) window.open(data.signedUrl, '_blank')
+  }
+  async function loadHistory(c) {
+    if (historyOpenId === c.id) { setHistoryOpenId(null); return }
+    setHistoryOpenId(c.id)
+    if (historyEntries[c.id]) return
+    const { data } = await supabase.from('contract_renewals').select('*').eq('partner_type', 'insurer').eq('partner_id', c.id).order('archived_at', { ascending: false })
+    setHistoryEntries(prev => ({ ...prev, [c.id]: data || [] }))
+  }
   const [approvingId, setApprovingId] = useState(null)
   const [approvedPassword, setApprovedPassword] = useState(null)
   const [referralFeeDrafts, setReferralFeeDrafts] = useState({})
@@ -1022,6 +1035,16 @@ function PartnersTab() {
 
   async function handleRenew(company) {
     if (!renewDate) return
+    // Archive the period being replaced before overwriting it, so a past
+    // contract's file/dates are never just lost - see "Contract history"
+    // below.
+    if (company.contract_expiry_date || company.contract_doc_url) {
+      await supabase.from('contract_renewals').insert({
+        partner_type: 'insurer', partner_id: company.id,
+        file_path: company.contract_doc_url, start_date: company.contract_start_date, end_date: company.contract_expiry_date,
+        verified_by: company.contract_signed_by, verified_at: company.contract_signed_at,
+      })
+    }
     await supabase.from('insurance_companies').update({
       contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10),
       ...(contractDocUrl ? { contract_doc_url: contractDocUrl } : {}),
@@ -1205,10 +1228,23 @@ function PartnersTab() {
                 {uploadError&&<div style={{fontSize:'11px',color:C.red,marginTop:'6px'}}>Upload failed: {uploadError}</div>}
               </div>
             : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date, or upload a contract</button>}
-          <div style={{display:'flex',gap:'8px'}}>
+          <div style={{display:'flex',gap:'8px',marginBottom:'6px'}}>
             <button onClick={()=>toggleStatus(c)} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{c.status==='active'?'Deactivate':'Reactivate'}</button>
             <button onClick={()=>setManagingPlansFor(c)} style={{flex:1,padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Manage plans</button>
           </div>
+          <button onClick={()=>loadHistory(c)} style={{padding:'4px 10px',fontSize:'11px',fontWeight:600,border:`0.5px solid ${C.border}`,borderRadius:'6px',cursor:'pointer',background:C.card,color:C.textSub}}>
+            {historyOpenId===c.id?'▾':'▸'} Contract history
+          </button>
+          {historyOpenId===c.id&&<div style={{marginTop:'6px',background:C.beige,borderRadius:'8px',padding:'10px 12px'}}>
+            {!historyEntries[c.id]&&<div style={{fontSize:'11px',color:C.textMuted}}>Loading…</div>}
+            {historyEntries[c.id]&&historyEntries[c.id].length===0&&<div style={{fontSize:'11px',color:C.textMuted}}>No past contracts on file yet.</div>}
+            {(historyEntries[c.id]||[]).map(h=>(
+              <div key={h.id} style={{fontSize:'11px',color:C.textSub,padding:'6px 0',borderBottom:`0.5px solid ${C.border}`,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                <span>{h.start_date||'?'} – {h.end_date||'?'}{h.verified_by?` · verified by ${h.verified_by}`:''}</span>
+                {h.file_path&&<span onClick={()=>viewInsurerContract(h.file_path)} style={{color:C.accent||'#2f5dd6',cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>View</span>}
+              </div>
+            ))}
+          </div>}
         </div>
         )
       })}
@@ -1686,6 +1722,49 @@ function ScanDomainsTab() {
     load()
   }
 
+  // Renewal, same "Set / renew contract date, or upload a contract"
+  // pattern as ClinicsTab/PartnersTab - this tab previously had no way
+  // to extend an already-approved contract at all, only deactivate it.
+  const [renewingId, setRenewingId] = useState(null)
+  const [renewDate, setRenewDate] = useState('')
+  const [renewContractFile, setRenewContractFile] = useState(null)
+  const [renewing, setRenewing] = useState(false)
+  const [renewError, setRenewError] = useState(null)
+  const [historyOpenId, setHistoryOpenId] = useState(null)
+  const [historyEntries, setHistoryEntries] = useState({})
+  async function handleRenewScanDomain(d) {
+    if (!renewDate) return
+    setRenewing(true); setRenewError(null)
+    let newPath = null
+    if (renewContractFile) {
+      newPath = `institution_requests/${d.id}-${Date.now()}-${renewContractFile.name}`
+      const { error: upErr } = await supabase.storage.from('partner-contracts').upload(newPath, renewContractFile)
+      if (upErr) { setRenewing(false); setRenewError(upErr.message); return }
+    }
+    // Archive the period being replaced before overwriting it - see
+    // "Contract history" below.
+    if (d.contract_expiry_date || d.contract_file_path) {
+      await supabase.from('contract_renewals').insert({
+        partner_type: 'scan_institution', partner_id: d.id,
+        file_path: d.contract_file_path, start_date: d.contract_start_date, end_date: d.contract_expiry_date,
+        verified_by: d.contract_verified_by, verified_at: d.contract_verified_at,
+      })
+    }
+    await supabase.from('contracted_scan_domains').update({
+      contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10),
+      ...(newPath ? { contract_file_path: newPath } : {}),
+    }).eq('id', d.id)
+    setRenewing(false); setRenewingId(null); setRenewDate(''); setRenewContractFile(null)
+    load()
+  }
+  async function loadHistory(d) {
+    if (historyOpenId === d.id) { setHistoryOpenId(null); return }
+    setHistoryOpenId(d.id)
+    if (historyEntries[d.id]) return
+    const { data } = await supabase.from('contract_renewals').select('*').eq('partner_type', 'scan_institution').eq('partner_id', d.id).order('archived_at', { ascending: false })
+    setHistoryEntries(prev => ({ ...prev, [d.id]: data || [] }))
+  }
+
   async function load() {
     setLoading(true)
     const [{ data: d }, { data: a }] = await Promise.all([
@@ -1833,6 +1912,39 @@ function ScanDomainsTab() {
             <div style={{display:'flex',gap:'8px',marginTop:'10px'}}>
               <button onClick={()=>toggleActive(d)} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{d.active?'Deactivate':'Reactivate'}</button>
               {d.contract_file_path&&<button onClick={()=>viewInstitutionContract(d.contract_file_path)} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer',color:C.textSub}}>📎 View contract</button>}
+            </div>
+
+            {renewingId===d.id ? (
+              <div style={{marginTop:'8px',background:C.beige,borderRadius:'8px',padding:'10px 12px'}}>
+                <div style={{display:'flex',gap:'6px',marginBottom:'6px'}}>
+                  <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{flex:1,padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
+                  <button onClick={()=>handleRenewScanDomain(d)} disabled={renewing||!renewDate} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{renewing?'Saving…':'Save'}</button>
+                  <button onClick={()=>{setRenewingId(null);setRenewDate('');setRenewContractFile(null);setRenewError(null)}} style={{padding:'8px 12px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                </div>
+                <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box'}}>
+                  {renewContractFile?.name || 'Replace signed contract (optional)'}
+                  <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setRenewContractFile(e.target.files?.[0]||null)}/>
+                </label>
+                {renewError&&<div style={{fontSize:'11px',color:C.red,marginTop:'6px'}}>{renewError}</div>}
+              </div>
+            ) : (
+              <button onClick={()=>{setRenewingId(d.id);setRenewDate(d.contract_expiry_date||'')}} style={{width:'100%',marginTop:'8px',padding:'8px',background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date, or upload a contract</button>
+            )}
+
+            <div style={{marginTop:'6px'}}>
+              <button onClick={()=>loadHistory(d)} style={{padding:'4px 10px',fontSize:'11px',fontWeight:600,border:`0.5px solid ${C.border}`,borderRadius:'6px',cursor:'pointer',background:C.card,color:C.textSub}}>
+                {historyOpenId===d.id?'▾':'▸'} Contract history
+              </button>
+              {historyOpenId===d.id&&<div style={{marginTop:'6px',background:C.beige,borderRadius:'8px',padding:'10px 12px'}}>
+                {!historyEntries[d.id]&&<div style={{fontSize:'11px',color:C.textMuted}}>Loading…</div>}
+                {historyEntries[d.id]&&historyEntries[d.id].length===0&&<div style={{fontSize:'11px',color:C.textMuted}}>No past contracts on file yet.</div>}
+                {(historyEntries[d.id]||[]).map(h=>(
+                  <div key={h.id} style={{fontSize:'11px',color:C.textSub,padding:'6px 0',borderBottom:`0.5px solid ${C.border}`,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                    <span>{h.start_date||'?'} – {h.end_date||'?'}{h.verified_by?` · verified by ${h.verified_by}`:''}</span>
+                    {h.file_path&&<span onClick={()=>viewInstitutionContract(h.file_path)} style={{color:C.accent||'#2f5dd6',cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>View</span>}
+                  </div>
+                ))}
+              </div>}
             </div>
 
             {(() => {
@@ -2153,6 +2265,15 @@ function ClinicsTab() {
   }
   const [renewingId, setRenewingId] = useState(null)
   const [renewDate, setRenewDate] = useState('')
+  const [historyOpenId, setHistoryOpenId] = useState(null)
+  const [historyEntries, setHistoryEntries] = useState({})
+  async function loadHistory(clinic) {
+    if (historyOpenId === clinic.id) { setHistoryOpenId(null); return }
+    setHistoryOpenId(clinic.id)
+    if (historyEntries[clinic.id]) return
+    const { data } = await supabase.from('contract_renewals').select('*').eq('partner_type', 'clinic').eq('partner_id', clinic.id).order('archived_at', { ascending: false })
+    setHistoryEntries(prev => ({ ...prev, [clinic.id]: data || [] }))
+  }
   // Real gap found live-testing: nothing stopped onboarding a second
   // clinic with the exact same name as one that already exists - the
   // ClinicOps login picker then shows two identical entries with no way
@@ -2409,6 +2530,14 @@ function ClinicsTab() {
 
   async function handleRenew(clinic) {
     if (!renewDate) return
+    // Archive the period being replaced before overwriting it - see
+    // "Contract history" below.
+    if (clinic.contract_expiry_date) {
+      await supabase.from('contract_renewals').insert({
+        partner_type: 'clinic', partner_id: clinic.id,
+        start_date: clinic.contract_start_date, end_date: clinic.contract_expiry_date,
+      })
+    }
     await supabase.from('institutions').update({ contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10) }).eq('id', clinic.id)
     setRenewingId(null)
     setRenewDate('')
@@ -2552,6 +2681,16 @@ function ClinicsTab() {
               <button onClick={()=>handleToggleStaff(c.id)} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{expandedStaffId===c.id?'Hide staff':'View staff'}</button>
               <button onClick={()=>openAddStaff(c.id)} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{addStaffId===c.id?'Cancel add':'+ Add staff'}</button>
             </div>
+            <button onClick={()=>loadHistory(c)} style={{marginTop:'6px',padding:'4px 10px',fontSize:'11px',fontWeight:600,border:`0.5px solid ${C.border}`,borderRadius:'6px',cursor:'pointer',background:C.card,color:C.textSub}}>
+              {historyOpenId===c.id?'▾':'▸'} Contract history
+            </button>
+            {historyOpenId===c.id&&<div style={{marginTop:'6px',background:C.beige,borderRadius:'8px',padding:'10px 12px'}}>
+              {!historyEntries[c.id]&&<div style={{fontSize:'11px',color:C.textMuted}}>Loading…</div>}
+              {historyEntries[c.id]&&historyEntries[c.id].length===0&&<div style={{fontSize:'11px',color:C.textMuted}}>No past contracts on file yet.</div>}
+              {(historyEntries[c.id]||[]).map(h=>(
+                <div key={h.id} style={{fontSize:'11px',color:C.textSub,padding:'6px 0',borderBottom:`0.5px solid ${C.border}`}}>{h.start_date||'?'} – {h.end_date||'?'}</div>
+              ))}
+            </div>}
             {addStaffId===c.id&&<div style={{marginTop:'8px',background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'12px'}}>
               <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'8px',lineHeight:1.4}}>Backup path only - normally the clinic's own practice manager onboards their staff. Use this when they can't (locked out, CSV import failing, etc). Same temp-password-and-email mechanism as their own onboarding.</div>
               <input value={addStaffForm.fullName} onChange={e=>setAddStaffForm(s=>({...s,fullName:e.target.value}))} placeholder="Full name" style={{width:'100%',padding:'8px',fontSize:'12px',marginBottom:'6px',boxSizing:'border-box'}}/>
