@@ -30,13 +30,18 @@ export default async function handler(req, res) {
   if (existing) return res.status(400).json({ status: 'ERROR', message: 'A claims approver account already exists for this email.' })
 
   const { data: created, error: insErr } = await supabase.from('insurance_claims_approvers').insert({
-    full_name: fullName.trim(), email: email.trim(), institution_id: institutionId, medsa_id: generateMedsaId('CA'), must_reset_password: true,
+    full_name: fullName.trim(), email: email.trim(), institution_id: institutionId, medsa_id: generateMedsaId('CA'),
   }).select('id').maybeSingle()
   if (insErr) return res.status(500).json({ status: 'ERROR', message: insErr.message })
 
   const tempPassword = generateTempPassword()
   const { error: pwErr } = await supabase.rpc('set_claims_approver_password', { p_approver_id: created.id, p_new_password: tempPassword })
   if (pwErr) return res.status(500).json({ status: 'ERROR', message: `Claims approver created but password could not be set: ${pwErr.message}` })
+  // set_claims_approver_password clears must_reset_password as part of
+  // a normal self-chosen reset - has to be re-set true after issuing a
+  // temp password here, or it would never actually stick. Same ordering
+  // bug as onboard_underwriter.js, caught live-testing.
+  await supabase.from('insurance_claims_approvers').update({ must_reset_password: true }).eq('id', created.id)
 
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://medsa.health'
   const emailResult = await sendEmail({

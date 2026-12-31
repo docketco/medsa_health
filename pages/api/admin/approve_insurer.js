@@ -32,12 +32,18 @@ export default async function handler(req, res) {
   if (missing.length) return res.status(400).json({ status: 'ERROR', message: `Cannot activate yet - still missing: ${missing.join(', ')}.` })
 
   const { data: company, error: updErr } = await supabase.from('insurance_companies')
-    .update({ status: 'active', must_reset_password: true }).eq('id', companyId).select().maybeSingle()
+    .update({ status: 'active' }).eq('id', companyId).select().maybeSingle()
   if (updErr || !company) return res.status(500).json({ status: 'ERROR', message: updErr?.message || 'Company not found.' })
 
   const tempPassword = generateTempPassword()
   const { error: pwErr } = await supabase.rpc('set_insurance_company_password', { p_company_id: company.id, p_new_password: tempPassword })
   if (pwErr) return res.status(500).json({ status: 'ERROR', message: `Approved but password could not be set: ${pwErr.message}` })
+  // set_insurance_company_password clears must_reset_password as part of
+  // a normal self-chosen reset - has to be re-set true after, or a
+  // temp-password issuance here would never actually force one. Caught
+  // live-testing: the two updates were in the other order, so this
+  // never stuck.
+  await supabase.from('insurance_companies').update({ must_reset_password: true }).eq('id', company.id)
 
   let emailResult = { sent: false, reason: 'No contact email on file.' }
   if (company.contact_email) {

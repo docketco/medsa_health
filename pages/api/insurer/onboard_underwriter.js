@@ -28,13 +28,19 @@ export default async function handler(req, res) {
   if (existing) return res.status(400).json({ status: 'ERROR', message: 'An underwriter account already exists for this email.' })
 
   const { data: created, error: insErr } = await supabase.from('insurance_underwriters').insert({
-    full_name: fullName.trim(), email: email.trim(), institution_id: institutionId, medsa_id: generateMedsaId('UW'), must_reset_password: true,
+    full_name: fullName.trim(), email: email.trim(), institution_id: institutionId, medsa_id: generateMedsaId('UW'),
   }).select('id').maybeSingle()
   if (insErr) return res.status(500).json({ status: 'ERROR', message: insErr.message })
 
   const tempPassword = generateTempPassword()
   const { error: pwErr } = await supabase.rpc('set_underwriter_password', { p_underwriter_id: created.id, p_new_password: tempPassword })
   if (pwErr) return res.status(500).json({ status: 'ERROR', message: `Underwriter created but password could not be set: ${pwErr.message}` })
+  // set_underwriter_password clears must_reset_password as part of a
+  // normal self-chosen reset - has to be re-set true after issuing a
+  // temp password here, or it would never actually stick. Caught live-
+  // testing: this was set on the insert instead, before the RPC ever
+  // ran, so it got immediately cleared.
+  await supabase.from('insurance_underwriters').update({ must_reset_password: true }).eq('id', created.id)
 
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://medsa.health'
   const emailResult = await sendEmail({
