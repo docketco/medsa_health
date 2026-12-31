@@ -51,19 +51,6 @@ export default function InstitutionPortalPage() {
   const [mustResetPassword, setMustResetPassword] = useState(false)
   const [restoring, setRestoring] = useState(true)
   const [sessionMessage, setSessionMessage] = useState(null)
-  const [contractSigned, setContractSigned] = useState(false)
-  const [contractExpiryDate, setContractExpiryDate] = useState(null)
-  const [contractDaysUntilExpiry, setContractDaysUntilExpiry] = useState(null)
-  const [contractTemplateText, setContractTemplateText] = useState(null)
-  const [contractDurationMonths, setContractDurationMonths] = useState(12)
-
-  function applyContractFields(data) {
-    setContractSigned(!!data.contractSigned)
-    setContractExpiryDate(data.contractExpiryDate || null)
-    setContractDaysUntilExpiry(data.contractDaysUntilExpiry ?? null)
-    if (data.contractTemplateText) setContractTemplateText(data.contractTemplateText)
-    if (data.contractDurationMonths) setContractDurationMonths(data.contractDurationMonths)
-  }
 
   useEffect(() => {
     try {
@@ -91,7 +78,6 @@ export default function InstitutionPortalPage() {
       if (cancelled || data.transient) return
       if (data.status !== 'OK') { signOutLocally(data.reason === 'logged_in_elsewhere' ? 'You were signed out because this account was signed in elsewhere.' : null); return }
       setInstitutionName(data.institutionName); setMustResetPassword(!!data.mustResetPassword)
-      applyContractFields(data)
     }
     check()
     const interval = setInterval(check, 5000)
@@ -111,7 +97,6 @@ export default function InstitutionPortalPage() {
     if (data.status !== 'OK') { setLoginError(data.message || 'Could not log in.'); return }
     setLoginIdentifier(data.loginIdentifier); setSessionToken(data.sessionToken)
     setInstitutionName(data.institutionName); setMustResetPassword(!!data.mustResetPassword)
-    applyContractFields(data)
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ loginIdentifier: data.loginIdentifier, sessionToken: data.sessionToken })) } catch {}
   }
 
@@ -135,24 +120,7 @@ export default function InstitutionPortalPage() {
     setMustResetPassword(false); setNewPassword(''); setConfirmPassword('')
   }
 
-  // ── Contract signing - replaces the old admin-uploads-the-file gate,
-  // per your call. Same action for the first signature and every later
-  // renewal (re-signing just extends contract_expiry_date further out).
-  const [signerName, setSignerName] = useState('')
-  const [signing, setSigning] = useState(false)
-  const [signError, setSignError] = useState(null)
-  const [renewing, setRenewing] = useState(false)
-
-  async function handleSignContract() {
-    if (!signerName.trim()) return
-    setSigning(true); setSignError(null)
-    const data = await postJSON('/api/institution/account', { action: 'sign_contract', loginIdentifier, sessionToken, signerName: signerName.trim() })
-    setSigning(false)
-    if (data.status !== 'OK') { setSignError(data.message || 'Could not sign - try again.'); return }
-    setContractSigned(true); setContractExpiryDate(data.contractExpiryDate); setRenewing(false); setSignerName('')
-  }
-
-  // ── Staff roster, once logged in, past the forced reset, and signed ────
+  // ── Staff roster, once logged in and past the forced reset ─────────────
   const [staff, setStaff] = useState(null)
   const [loadingStaff, setLoadingStaff] = useState(false)
 
@@ -162,7 +130,7 @@ export default function InstitutionPortalPage() {
     if (data.status === 'OK' || Array.isArray(data.staff)) setStaff(data.staff || [])
     setLoadingStaff(false)
   }
-  useEffect(() => { if (loginIdentifier && sessionToken && !mustResetPassword && contractSigned) loadStaff() }, [loginIdentifier, sessionToken, mustResetPassword, contractSigned])
+  useEffect(() => { if (loginIdentifier && sessionToken && !mustResetPassword) loadStaff() }, [loginIdentifier, sessionToken, mustResetPassword])
 
   const [importing, setImporting] = useState(false)
   const [importResult, setImportResult] = useState(null)
@@ -222,43 +190,12 @@ export default function InstitutionPortalPage() {
           </div>
         )}
 
-        {loginIdentifier && !mustResetPassword && !contractSigned && (
-          <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px' }}>
-            <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Review & sign your contract</div>
-            <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>Before onboarding any staff, {institutionName || 'your institution'} needs to sign Medsa's scan-access contract below. This runs for {contractDurationMonths} months from today and can be re-signed here any time to renew.</div>
-            <div style={{ fontSize: '12px', color: C.text, background: C.beige, border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '12px', marginBottom: '12px', maxHeight: '220px', overflowY: 'auto', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{contractTemplateText || 'Loading contract text…'}</div>
-            <input value={signerName} onChange={e => { setSignerName(e.target.value); setSignError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !signing && signerName.trim()) handleSignContract() }} placeholder="Type your full name to sign" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
-            {signError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{signError}</div>}
-            <button onClick={handleSignContract} disabled={signing || !signerName.trim()} style={{ width: '100%', padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{signing ? 'Signing…' : 'Sign & continue'}</button>
-          </div>
-        )}
-
-        {loginIdentifier && !mustResetPassword && contractSigned && (
+        {loginIdentifier && !mustResetPassword && (
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
               <div style={{ fontSize: '14px', fontWeight: 600 }}>{institutionName || loginIdentifier}</div>
               <div onClick={handleLogout} style={{ fontSize: '12px', color: C.accent || '#2f5dd6', cursor: 'pointer' }}>Sign out</div>
             </div>
-
-            {contractDaysUntilExpiry != null && contractDaysUntilExpiry <= 30 && !renewing && (
-              <div style={{ background: contractDaysUntilExpiry < 0 ? C.redLight : C.amberLight, border: `0.5px solid ${contractDaysUntilExpiry < 0 ? C.red : C.amber}`, borderRadius: '10px', padding: '12px 14px', marginBottom: '16px', fontSize: '12px', color: contractDaysUntilExpiry < 0 ? C.red : C.amber }}>
-                {contractDaysUntilExpiry < 0 ? `Your contract expired on ${contractExpiryDate}.` : `Your contract expires in ${contractDaysUntilExpiry} day${contractDaysUntilExpiry === 1 ? '' : 's'} (${contractExpiryDate}).`}{' '}
-                <span onClick={() => setRenewing(true)} style={{ fontWeight: 700, cursor: 'pointer', textDecoration: 'underline' }}>Renew now</span>
-              </div>
-            )}
-            {renewing && (
-              <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '18px', marginBottom: '16px' }}>
-                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Renew your contract</div>
-                <div style={{ fontSize: '12px', color: C.textSub, marginBottom: '10px' }}>Re-signing extends your access by {contractDurationMonths} more months from {contractDaysUntilExpiry < 0 ? 'today' : 'your current expiry date'}.</div>
-                <div style={{ fontSize: '12px', color: C.text, background: C.beige, border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '12px', marginBottom: '12px', maxHeight: '220px', overflowY: 'auto', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{contractTemplateText || 'Loading contract text…'}</div>
-                <input value={signerName} onChange={e => { setSignerName(e.target.value); setSignError(null) }} onKeyDown={e => { if (e.key === 'Enter' && !signing && signerName.trim()) handleSignContract() }} placeholder="Type your full name to sign" style={{ width: '100%', border: `0.5px solid ${C.border}`, borderRadius: '8px', padding: '11px 14px', fontSize: '14px', boxSizing: 'border-box', marginBottom: '8px' }} />
-                {signError && <div style={{ fontSize: '12px', color: C.red, marginBottom: '8px' }}>{signError}</div>}
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button onClick={handleSignContract} disabled={signing || !signerName.trim()} style={{ flex: 1, padding: '11px', background: C.green || '#1f8a5f', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>{signing ? 'Signing…' : 'Sign & renew'}</button>
-                  <button onClick={() => { setRenewing(false); setSignError(null); setSignerName('') }} style={{ flex: 1, padding: '11px', background: 'transparent', border: `0.5px solid ${C.border}`, borderRadius: '8px', cursor: 'pointer' }}>Cancel</button>
-                </div>
-              </div>
-            )}
 
             <div style={{ background: C.card, border: `0.5px solid ${C.border}`, borderRadius: '12px', padding: '16px', marginBottom: '16px' }}>
               <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '8px' }}>Onboard staff</div>

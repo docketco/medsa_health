@@ -35,10 +35,6 @@
     {
       "path": "/api/cron/policy_renewal_lifecycle",
       "schedule": "0 9 * * *"
-    },
-    {
-      "path": "/api/cron/contract_renewal_reminders",
-      "schedule": "0 9 * * *"
     }
   ]
 }

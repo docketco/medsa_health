@@ -43,21 +43,26 @@ export default function MedsaAdminPage() {
       .then(({ count }) => setPendingAgentCount(count || 0))
   }, [tab])
 
-  // Per your call Dec 30: clinics and insurers both need a proactive
-  // contract-expiry alert (unlike medical-scan, renewal there stays
-  // human-handled in person because of the maintenance fee) - no internal
-  // Medsa ops email address exists anywhere in this app to send one to,
-  // so this mirrors pendingAgentCount's own nav-badge pattern instead.
-  // Matches ClinicsTab/PartnersTab's own existing expiringSoon definition
-  // exactly (daysLeft<=30, so an already-lapsed contract still counts).
+  // Per your call Dec 30/31: clinics, insurers, and medical-scan
+  // institutions all stay admin-reviewed-contract (no self-serve signing)
+  // and all need a proactive contract-expiry alert, 6 months out (not 30
+  // days - a real signed-contract renewal needs much more lead time than
+  // a quick digital click ever would) - no internal Medsa ops email
+  // address exists anywhere in this app to send one to, so this mirrors
+  // pendingAgentCount's own nav-badge pattern instead. Matches
+  // ClinicsTab/PartnersTab/ScanDomainsTab's own expiringSoon definition
+  // exactly (daysLeft<=180, so an already-lapsed contract still counts).
   const [expiringClinicsCount, setExpiringClinicsCount] = useState(0)
   const [expiringInsurersCount, setExpiringInsurersCount] = useState(0)
+  const [expiringScanDomainsCount, setExpiringScanDomainsCount] = useState(0)
   useEffect(() => {
-    const cutoff = new Date(Date.now() + 30*24*60*60*1000).toISOString().slice(0,10)
+    const cutoff = new Date(Date.now() + 180*24*60*60*1000).toISOString().slice(0,10)
     supabase.from('institutions').select('id', { count: 'exact', head: true }).not('contract_expiry_date', 'is', null).lte('contract_expiry_date', cutoff)
       .then(({ count }) => setExpiringClinicsCount(count || 0))
     supabase.from('insurance_companies').select('id', { count: 'exact', head: true }).not('contract_expiry_date', 'is', null).lte('contract_expiry_date', cutoff)
       .then(({ count }) => setExpiringInsurersCount(count || 0))
+    supabase.from('contracted_scan_domains').select('id', { count: 'exact', head: true }).eq('active', true).not('contract_expiry_date', 'is', null).lte('contract_expiry_date', cutoff)
+      .then(({ count }) => setExpiringScanDomainsCount(count || 0))
   }, [tab])
   return (
     <div style={{background:C.beige,minHeight:'100vh',padding:'24px',maxWidth:560,margin:'0 auto',fontFamily:'system-ui,sans-serif'}}>
@@ -88,8 +93,9 @@ export default function MedsaAdminPage() {
         {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['cardorders','badge','Card Orders'],['shareoutreach','badge','Share Outreach'],['clinicrequests','alert','Clinic Requests'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
           <div key={k} onClick={()=>setTab(k)} style={{position:'relative',flex:1,minWidth:70,padding:'10px',borderRadius:'8px',textAlign:'center',fontSize:'13px',fontWeight:600,cursor:'pointer',background:tab===k?C.green:C.card,color:tab===k?'#fff':C.text,display:'flex',flexDirection:'column',alignItems:'center',gap:'4px'}}>
             {k==='agentverification'&&pendingAgentCount>0&&<span style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{pendingAgentCount}</span>}
-            {k==='clinics'&&expiringClinicsCount>0&&<span title="contracts expiring within 30 days" style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{expiringClinicsCount}</span>}
-            {k==='partners'&&expiringInsurersCount>0&&<span title="contracts expiring within 30 days" style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{expiringInsurersCount}</span>}
+            {k==='clinics'&&expiringClinicsCount>0&&<span title="contracts expiring within 6 months" style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{expiringClinicsCount}</span>}
+            {k==='partners'&&expiringInsurersCount>0&&<span title="contracts expiring within 6 months" style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{expiringInsurersCount}</span>}
+            {k==='scandomains'&&expiringScanDomainsCount>0&&<span title="contracts expiring within 6 months" style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{expiringScanDomainsCount}</span>}
             <Icon name={ic} size={18}/>
             {l}
           </div>
@@ -1062,7 +1068,10 @@ function PartnersTab() {
       {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
       {!loading&&companies.map(c => {
         const daysLeft = daysUntil(c.contract_expiry_date)
-        const expiringSoon = daysLeft!=null && daysLeft<=30
+        // Per your call Dec 31: 6 months' notice, not 30 days - a real
+        // signed-contract renewal needs much more lead time than a quick
+        // digital click ever would.
+        const expiringSoon = daysLeft!=null && daysLeft<=180
         return (
         <div key={c.id} style={{background:C.cream,border:`0.5px solid ${c.status==='pending'?C.amber:expiringSoon?C.amber:C.border}`,borderRadius:'12px',padding:'14px 16px',marginBottom:'10px'}}>
           <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:'8px'}}>
@@ -1617,29 +1626,41 @@ function ScanDomainsTab() {
   // Self-serve request review (pages/institution-signup.jsx) - per your
   // call, a matching domain on a self-filed request is never enough by
   // itself to grant anything. Approving here is the one real gate: it
-  // both records who at Medsa actually checked the request AND, in the
-  // same action, creates the one login (same create_institution_account
+  // both records who at Medsa actually checked the signed contract AND, in
+  // the same action, creates the one login (same create_institution_account
   // RPC the manual "Create institution login" button below already
   // uses) - there's no path from "request submitted" to "login exists"
   // that skips a human here confirming it.
   //
-  // REWORKED Dec 30, per your call - approval no longer requires a
-  // pre-signed contract file/dates in hand. The institution signs the
-  // actual contract itself on first login at /institution-portal
-  // (reused for every later renewal too - see "Standard contract terms"
-  // below and institution/account.js's sign_contract action); approving
-  // here just creates that login so they can get to that step.
+  // A same-day self-serve e-sign experiment (institution types their name
+  // on /institution-portal instead of Medsa reviewing a real file) was
+  // reverted here per your call - too weak a proof of a binding contract,
+  // and it doesn't verify the signer has authority to bind the institution.
   const [approvingId, setApprovingId] = useState(null)
   const [approveVerifiedBy, setApproveVerifiedBy] = useState('')
+  const [approveContractFile, setApproveContractFile] = useState(null)
+  const [approveContractStart, setApproveContractStart] = useState('')
+  const [approveContractEnd, setApproveContractEnd] = useState('')
   const [approving, setApproving] = useState(false)
   const [approveError, setApproveError] = useState(null)
   const [approveResult, setApproveResult] = useState(null)
+  // Per your call: a self-serve request can't be approved on a name
+  // alone any more - the admin has to actually have the signed contract
+  // in hand (uploaded here) and its real period, not just assert they
+  // checked it. Same partner-contracts bucket + path-only-storage
+  // pattern as InsuranceCompaniesTab's contract upload above.
   async function handleApproveRequest(d) {
-    if (!approveVerifiedBy.trim()) { setApproveError('Your name (confirming you checked this request) is required.'); return }
+    if (!approveVerifiedBy.trim()) { setApproveError('Your name (confirming you checked the signed contract) is required.'); return }
+    if (!approveContractFile) { setApproveError('Upload the signed contract to approve.'); return }
+    if (!approveContractStart || !approveContractEnd) { setApproveError('Contract start and end dates are both required.'); return }
     setApproving(true); setApproveError(null)
+    const path = `institution_requests/${d.id}-${Date.now()}-${approveContractFile.name}`
+    const { error: upErr } = await supabase.storage.from('partner-contracts').upload(path, approveContractFile)
+    if (upErr) { setApproving(false); setApproveError(upErr.message); return }
     const { error: updErr } = await supabase.from('contracted_scan_domains').update({
       request_status: 'approved', active: true,
       contract_verified_by: approveVerifiedBy.trim(), contract_verified_at: new Date().toISOString(),
+      contract_file_path: path, contract_start_date: approveContractStart, contract_expiry_date: approveContractEnd,
     }).eq('id', d.id)
     if (updErr) { setApproving(false); setApproveError(updErr.message); return }
     const tempPassword = generateTempPassword()
@@ -1653,12 +1674,9 @@ function ScanDomainsTab() {
     }).then(r=>r.json()).catch(()=>({status:'NOT_SENT'}))
     setApproving(false)
     setApproveResult({ domainId: d.id, loginIdentifier: d.requested_by_email, tempPassword, emailSent: emailRes.status==='SENT' })
-    setApprovingId(null); setApproveVerifiedBy('')
+    setApprovingId(null); setApproveVerifiedBy(''); setApproveContractFile(null); setApproveContractStart(''); setApproveContractEnd('')
     load()
   }
-  // Still used for the handful of already-approved rows from before this
-  // rework that have an uploaded file on file - a brand-new approval never
-  // sets contract_file_path any more, the institution signs on the portal.
   async function viewInstitutionContract(path) {
     const { data } = await supabase.storage.from('partner-contracts').createSignedUrl(path, 300)
     if (data?.signedUrl) window.open(data.signedUrl, '_blank')
@@ -1679,28 +1697,6 @@ function ScanDomainsTab() {
     setLoading(false)
   }
   useEffect(() => { load() }, [])
-
-  // Standard contract terms - what every institution sees and signs on
-  // /institution-portal (institution/account.js's sign_contract snapshots
-  // this at the moment of signing, so editing it here never rewrites what
-  // anyone already agreed to). One shared row, same single-config pattern
-  // as the carousel's ad pricing menu.
-  const [templateText, setTemplateText] = useState('')
-  const [templateMonths, setTemplateMonths] = useState(12)
-  const [templateSavedBy, setTemplateSavedBy] = useState('')
-  const [savingTemplate, setSavingTemplate] = useState(false)
-  const [templateSaved, setTemplateSaved] = useState(false)
-  async function loadTemplate() {
-    const { data } = await supabase.from('scan_contract_template').select('*').order('updated_at',{ascending:false}).limit(1).maybeSingle()
-    if (data) { setTemplateText(data.body_text); setTemplateMonths(data.duration_months) }
-  }
-  useEffect(() => { loadTemplate() }, [])
-  async function saveTemplate() {
-    if (!templateText.trim() || !templateSavedBy.trim()) return
-    setSavingTemplate(true); setTemplateSaved(false)
-    await supabase.from('scan_contract_template').insert({ body_text: templateText.trim(), duration_months: Number(templateMonths)||12, updated_by: templateSavedBy.trim() })
-    setSavingTemplate(false); setTemplateSaved(true)
-  }
 
   // Per your call - self-serve, one login per institution, created here
   // once the contract is signed, handed off for the institution to
@@ -1767,25 +1763,7 @@ function ScanDomainsTab() {
   return (
     <div>
       <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
-        An institution only gets added here by actually going through the real flow: they file a request at /institution-signup, and an admin reviews the request and Approves below. That creates their login; they sign the actual contract themselves at /institution-portal (and re-sign there to renew) - that's the one path, there's no separate manual &ldquo;add it yourself&rdquo; form any more, since it never followed the same review and only caused confusion.
-      </div>
-
-      <div style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'12px',padding:'16px',marginBottom:'20px'}}>
-        <div style={{fontSize:'13px',fontWeight:700,marginBottom:'6px'}}>Standard contract terms</div>
-        <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px'}}>What every institution sees and signs on /institution-portal, for first signature and renewal alike. Editing this only affects contracts signed from now on - anyone who already signed keeps exactly the text they agreed to.</div>
-        <textarea value={templateText} onChange={e=>{setTemplateText(e.target.value);setTemplateSaved(false)}} rows={5} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'8px',fontFamily:'inherit',resize:'vertical'}}/>
-        <div style={{display:'flex',gap:'8px',alignItems:'flex-end',flexWrap:'wrap'}}>
-          <div>
-            <label style={{display:'block',fontSize:'10px',color:C.textMuted,marginBottom:'3px'}}>Term length (months)</label>
-            <input type="number" min="1" value={templateMonths} onChange={e=>{setTemplateMonths(e.target.value);setTemplateSaved(false)}} style={{width:'80px',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box'}}/>
-          </div>
-          <div style={{flex:1,minWidth:'160px'}}>
-            <label style={{display:'block',fontSize:'10px',color:C.textMuted,marginBottom:'3px'}}>Your name (saving this edit)</label>
-            <input value={templateSavedBy} onChange={e=>{setTemplateSavedBy(e.target.value);setTemplateSaved(false)}} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box'}}/>
-          </div>
-          <button onClick={saveTemplate} disabled={savingTemplate||!templateText.trim()||!templateSavedBy.trim()} style={{padding:'8px 16px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{savingTemplate?'Saving…':'Save'}</button>
-        </div>
-        {templateSaved&&<div style={{fontSize:'11px',color:C.green,marginTop:'8px'}}>Saved - takes effect for new signatures immediately.</div>}
+        An institution only gets added here by actually going through the real flow: they file a request at /institution-signup, and an admin reviews the signed contract and Approves below. That's the one path - there's no separate manual &ldquo;add it yourself&rdquo; form any more, since it never followed the same review and only caused confusion.
       </div>
 
       {!loading&&domains.filter(d=>d.request_status==='pending').length>0&&<>
@@ -1801,17 +1779,29 @@ function ScanDomainsTab() {
               </div>
             ) : approvingId===d.id ? (
               <div style={{marginTop:'10px',borderTop:`0.5px solid ${C.amber}`,paddingTop:'10px'}}>
-                <input value={approveVerifiedBy} onChange={e=>setApproveVerifiedBy(e.target.value)} placeholder="Your name (confirming you checked this request)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px'}}/>
-                <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>No contract to upload any more - approving just creates their login. They sign the actual contract themselves on first login at /institution-portal.</div>
+                <input value={approveVerifiedBy} onChange={e=>setApproveVerifiedBy(e.target.value)} placeholder="Your name (confirming you checked the signed contract)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px'}}/>
+                <label style={{display:'block',fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Signed contract (required to approve)</label>
+                <input type="file" onChange={e=>setApproveContractFile(e.target.files?.[0]||null)} style={{width:'100%',fontSize:'11px',marginBottom:'6px'}}/>
+                {approveContractFile&&<div style={{fontSize:'11px',color:C.green,marginBottom:'6px'}}>{approveContractFile.name}</div>}
+                <div style={{display:'flex',gap:'6px',marginBottom:'6px'}}>
+                  <div style={{flex:1}}>
+                    <label style={{display:'block',fontSize:'10px',color:C.textMuted,marginBottom:'3px'}}>Contract start</label>
+                    <input type="date" value={approveContractStart} onChange={e=>setApproveContractStart(e.target.value)} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box'}}/>
+                  </div>
+                  <div style={{flex:1}}>
+                    <label style={{display:'block',fontSize:'10px',color:C.textMuted,marginBottom:'3px'}}>Contract end</label>
+                    <input type="date" value={approveContractEnd} onChange={e=>setApproveContractEnd(e.target.value)} style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box'}}/>
+                  </div>
+                </div>
                 {approveError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{approveError}</div>}
                 <div style={{display:'flex',gap:'8px'}}>
                   <button onClick={()=>handleApproveRequest(d)} disabled={approving} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{approving?'Approving…':'Confirm approval'}</button>
-                  <button onClick={()=>{setApprovingId(null);setApproveError(null)}} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                  <button onClick={()=>{setApprovingId(null);setApproveError(null);setApproveContractFile(null);setApproveContractStart('');setApproveContractEnd('')}} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
                 </div>
               </div>
             ) : (
               <div style={{display:'flex',gap:'8px',marginTop:'10px'}}>
-                <button onClick={()=>{setApprovingId(d.id);setApproveVerifiedBy('');setApproveError(null);setApproveResult(null)}} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve</button>
+                <button onClick={()=>{setApprovingId(d.id);setApproveVerifiedBy('');setApproveError(null);setApproveResult(null);setApproveContractFile(null);setApproveContractStart('');setApproveContractEnd('')}} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Approve</button>
                 <button onClick={()=>handleRejectRequest(d)} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.red}`,color:C.red,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Reject</button>
               </div>
             )}
@@ -1823,17 +1813,18 @@ function ScanDomainsTab() {
       {!loading&&domains.filter(d=>d.request_status!=='pending'&&d.request_status!=='rejected').map(d=>{
         const expiresIn = daysUntil(d.contract_expiry_date)
         const expired = expiresIn !== null && expiresIn < 0
+        // Matches ClinicsTab/PartnersTab's own expiringSoon definition
+        // exactly (daysLeft<=180, 6 months' notice per your call Dec 31) -
+        // this institution/clinic/insurer trio all stay admin-reviewed-
+        // contract, so they get the same warning.
+        const expiringSoon = !expired && expiresIn !== null && expiresIn <= 180
         return (
           <div key={d.id} style={{background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'10px',padding:'12px 14px',marginBottom:'8px'}}>
             <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}}>
               <div>
                 <div style={{fontSize:'13px',fontWeight:600}}>{d.institution_name}{d.domain?<span style={{fontWeight:400,color:C.textSub}}> @{d.domain}</span>:null}</div>
-                <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Request checked by {d.contract_verified_by} on {new Date(d.contract_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}</div>
-                <div style={{fontSize:'11px',marginTop:'2px',color:d.contract_signed_at?C.textMuted:C.amber,fontWeight:d.contract_signed_at?400:600}}>
-                  {d.contract_signed_at
-                    ? `Contract signed by ${d.contract_signed_by_name} on ${new Date(d.contract_signed_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}${d.contract_expiry_date?` · expires ${new Date(d.contract_expiry_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}`:''}`
-                    : '⏳ Awaiting the institution\'s signature on /institution-portal'}
-                </div>
+                <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>Verified by {d.contract_verified_by} on {new Date(d.contract_verified_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}{d.contract_expiry_date?` · expires ${new Date(d.contract_expiry_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}`:' · no expiry'}</div>
+                {expiringSoon&&<div style={{fontSize:'11px',color:C.amber,fontWeight:600,marginTop:'2px'}}>⚠ Contract expires in {expiresIn} day{expiresIn===1?'':'s'} - get a new signed contract</div>}
               </div>
               <span style={{fontSize:'10px',fontWeight:600,padding:'3px 9px',borderRadius:'20px',background:(!d.active||expired)?C.redLight:C.greenLight,color:(!d.active||expired)?C.red:C.green,whiteSpace:'nowrap'}}>
                 {!d.active?'Deactivated':expired?'Expired':'Active'}
@@ -1842,7 +1833,6 @@ function ScanDomainsTab() {
             <div style={{display:'flex',gap:'8px',marginTop:'10px'}}>
               <button onClick={()=>toggleActive(d)} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{d.active?'Deactivate':'Reactivate'}</button>
               {d.contract_file_path&&<button onClick={()=>viewInstitutionContract(d.contract_file_path)} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer',color:C.textSub}}>📎 View contract</button>}
-              {d.contract_signed_text&&<a href={`data:text/plain;charset=utf-8,${encodeURIComponent(d.contract_signed_text)}`} target="_blank" rel="noreferrer" style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer',color:C.textSub,textAlign:'center',textDecoration:'none'}}>📄 View signed text</a>}
             </div>
 
             {(() => {
@@ -2536,7 +2526,10 @@ function ClinicsTab() {
       {loading&&<div style={{textAlign:'center',padding:'20px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>}
       {!loading&&clinics.filter(c => c.onboarding_status !== 'pending_review').map(c => {
         const daysLeft = daysUntil(c.contract_expiry_date)
-        const expiringSoon = daysLeft!=null && daysLeft<=30
+        // Per your call Dec 31: 6 months' notice, not 30 days - a real
+        // signed-contract renewal needs much more lead time than a quick
+        // digital click ever would.
+        const expiringSoon = daysLeft!=null && daysLeft<=180
         return (
           <div key={c.id} style={{background:C.cream,border:`0.5px solid ${expiringSoon?C.amber:C.border}`,borderRadius:'12px',padding:'14px 16px',marginBottom:'10px'}}>
             <div style={{fontSize:'14px',fontWeight:600}}>{c.name}</div>
