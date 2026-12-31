@@ -892,6 +892,14 @@ function PartnersTab() {
       name: form.name.trim(), contact_name: form.contact_name.trim()||null,
       contact_email: form.contact_email.trim()||null, contact_phone: form.contact_phone.trim()||null,
       onboarded_by: 'Medsa admin',
+      // Real gap caught reading this flow closely: status defaults to
+      // 'active' at the column level, so without setting this
+      // explicitly, this row would've gone live immediately - no
+      // checkpoint gate, no password ever issued (set_insurance_
+      // company_password only ever runs from approveInsurer below),
+      // leaving a company that looks active but can never actually log
+      // in. Same ungated-activation shape as the self-serve route had.
+      status: 'pending',
       contract_start_date: new Date().toISOString().slice(0,10),
       contract_expiry_date: form.contractExpiryDate || null,
       contract_doc_url: contractDocUrl || null,
@@ -904,8 +912,24 @@ function PartnersTab() {
     load()
   }
 
+  // Deactivating cascades to offboard everyone under this insurer in one
+  // action - per your call ("remove for whole insurer on medsa admin"),
+  // mirroring the Scan Domains deactivation cascade (ScanDomainsTab's
+  // own toggleActive): one-way, same as offboarding one person at a
+  // time in StaffScreen - reactivating only restores the insurer's own
+  // login, underwriters/approvers/agents stay offboarded and need
+  // re-onboarding, exactly like scan-access staff do today.
   async function toggleStatus(company) {
-    await supabase.from('insurance_companies').update({ status: company.status==='active'?'inactive':'active' }).eq('id', company.id)
+    const activating = company.status !== 'active'
+    await supabase.from('insurance_companies').update({
+      status: activating?'active':'inactive',
+      ...(activating?{}:{ current_session_token: null }),
+    }).eq('id', company.id)
+    if (!activating && company.institution_ref_id) {
+      await supabase.from('insurance_underwriters').update({ active: false, current_session_token: null }).eq('institution_id', company.institution_ref_id).eq('active', true)
+      await supabase.from('insurance_claims_approvers').update({ active: false, current_session_token: null }).eq('institution_id', company.institution_ref_id).eq('active', true)
+      await supabase.from('agent_institution_appointments').update({ status: 'removed', decided_at: new Date().toISOString() }).eq('institution_id', company.institution_ref_id).eq('status', 'active')
+    }
     load()
   }
 
@@ -1010,12 +1034,11 @@ function PartnersTab() {
     }
   }
 
-  // Self-serve signup (see /insurer-signup) now activates every company
-  // immediately - it never lands here as 'pending' any more, that split
-  // was the old two-tier behavior. A company only reaches 'pending' now
-  // via this page's own "Onboard a company" flow, when Medsa wants a
-  // signed contract in place first. Approving here is what actually
-  // issues their first login, via the same server-side
+  // Self-serve signup (/insurer-signup) and this page's own "Onboard a
+  // company" flow both land a company here as 'pending' - per your
+  // call, a real signed-contract review by a human is the one gate for
+  // either path, so neither one skips it. Approving here is what
+  // actually issues their first login, via the same server-side
   // set_insurance_company_password flow create_tpa_clinic.js uses.
   async function approveInsurer(company) {
     setApprovingId(company.id)

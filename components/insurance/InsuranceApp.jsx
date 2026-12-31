@@ -1546,12 +1546,26 @@ function StaffScreen({ company }) {
   const [bulkFileName,setBulkFileName]=useState('')
   const [bulkRunning,setBulkRunning]=useState(false)
   const [bulkResults,setBulkResults]=useState(null)
+  // Offboarding, added per your call - "offboard for all staff": agents,
+  // underwriters and claims approvers alike. Underwriters/approvers:
+  // active was already selected here but never shown or togglable -
+  // flipping it to false didn't even block their login until the RPCs
+  // were updated to check it. Agents: appointed-to-you agents weren't
+  // listed here at all before - only pending requests were; offboarding
+  // only removes THIS institution's appointment (agent_institution_
+  // appointments.status -> 'removed'), never the agent's own account or
+  // their other insurers, same multi-insurer model you confirmed.
+  const [appointedAgents,setAppointedAgents]=useState([])
+  const [offboardingId,setOffboardingId]=useState(null)
 
   async function load() {
     setLoading(true)
     const { data: underwriterRows } = await supabase.from('insurance_underwriters')
       .select('id, full_name, email, medsa_id, active').eq('institution_id', company.institutionRefId).order('created_at')
     setUnderwriters(underwriterRows||[])
+    const { data: agentRows } = await supabase.from('agent_institution_appointments')
+      .select('id, agents(full_name, email, medsa_id)').eq('institution_id', company.institutionRefId).eq('status','active').order('appointed_at')
+    setAppointedAgents((agentRows||[]).filter(r=>r.agents))
     const { data: approverRows } = await supabase.from('insurance_claims_approvers')
       .select('id, full_name, email, medsa_id, active').eq('institution_id', company.institutionRefId).order('created_at')
     setApprovers(approverRows||[])
@@ -1695,6 +1709,25 @@ function StaffScreen({ company }) {
     }
   }
 
+  async function offboardUnderwriter(u) {
+    setOffboardingId(u.id)
+    await supabase.from('insurance_underwriters').update({ active: false, current_session_token: null }).eq('id', u.id)
+    setOffboardingId(null)
+    load()
+  }
+  async function offboardApprover(a) {
+    setOffboardingId(a.id)
+    await supabase.from('insurance_claims_approvers').update({ active: false, current_session_token: null }).eq('id', a.id)
+    setOffboardingId(null)
+    load()
+  }
+  async function offboardAgent(appt) {
+    setOffboardingId(appt.id)
+    await supabase.from('agent_institution_appointments').update({ status: 'removed', decided_at: new Date().toISOString() }).eq('id', appt.id)
+    setOffboardingId(null)
+    load()
+  }
+
   if (loading) return <div style={{textAlign:'center',padding:'40px',color:C.textMuted,fontSize:'13px'}}>Loading…</div>
 
   return (
@@ -1702,11 +1735,14 @@ function StaffScreen({ company }) {
       <div style={{background:C.greenXLight,border:`1px solid ${C.green}`,borderRadius:'12px',padding:'14px 16px',marginBottom:'16px'}}>
         <div style={{fontSize:'13px',fontWeight:700,color:C.green,marginBottom:'4px'}}>Underwriters - review applications</div>
         <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>Reviews flagged/clean-signoff applications and agent-submitted policies in the Underwriter Portal (/underwriter-portal) - never sees them here.</div>
-        {underwriters.length===0&&<div style={{fontSize:'12px',color:C.textMuted,marginBottom:'8px'}}>None yet - applications wait here until someone can review them.</div>}
-        {underwriters.map(u=>(
-          <div key={u.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',display:'flex',justifyContent:'space-between',marginBottom:'6px'}}>
-            <span style={{fontSize:'13px'}}>{u.full_name}</span>
-            <span style={{fontSize:'11px',color:C.textMuted}}>{u.medsa_id}</span>
+        {underwriters.filter(u=>u.active).length===0&&<div style={{fontSize:'12px',color:C.textMuted,marginBottom:'8px'}}>None yet - applications wait here until someone can review them.</div>}
+        {underwriters.filter(u=>u.active).map(u=>(
+          <div key={u.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'6px'}}>
+            <div>
+              <div style={{fontSize:'13px'}}>{u.full_name}</div>
+              <div style={{fontSize:'11px',color:C.textMuted}}>{u.medsa_id}</div>
+            </div>
+            <span onClick={()=>offboardingId!==u.id&&offboardUnderwriter(u)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===u.id?'Offboarding…':'Offboard'}</span>
           </div>
         ))}
         {underwriterNotice&&<div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>{underwriterNotice}</div>}
@@ -1734,11 +1770,14 @@ function StaffScreen({ company }) {
       <div style={{background:C.amberLight,border:`1px solid ${C.amber}`,borderRadius:'12px',padding:'14px 16px'}}>
         <div style={{fontSize:'13px',fontWeight:700,color:C.amber,marginBottom:'4px'}}>Claims approvers - decide payouts</div>
         <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>A different role from underwriting - decides whether to pay a submitted claim, in the Claims Portal (/claims-portal), never here.</div>
-        {approvers.length===0&&<div style={{fontSize:'12px',color:C.textMuted,marginBottom:'8px'}}>None yet - claims wait here until someone can review them.</div>}
-        {approvers.map(a=>(
-          <div key={a.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',display:'flex',justifyContent:'space-between',marginBottom:'6px'}}>
-            <span style={{fontSize:'13px'}}>{a.full_name}</span>
-            <span style={{fontSize:'11px',color:C.textMuted}}>{a.medsa_id}</span>
+        {approvers.filter(a=>a.active).length===0&&<div style={{fontSize:'12px',color:C.textMuted,marginBottom:'8px'}}>None yet - claims wait here until someone can review them.</div>}
+        {approvers.filter(a=>a.active).map(a=>(
+          <div key={a.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'6px'}}>
+            <div>
+              <div style={{fontSize:'13px'}}>{a.full_name}</div>
+              <div style={{fontSize:'11px',color:C.textMuted}}>{a.medsa_id}</div>
+            </div>
+            <span onClick={()=>offboardingId!==a.id&&offboardApprover(a)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===a.id?'Offboarding…':'Offboard'}</span>
           </div>
         ))}
         {approverNotice&&<div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>{approverNotice}</div>}
@@ -1761,6 +1800,21 @@ function StaffScreen({ company }) {
         ) : (
           <Btn variant="primary" style={{width:'100%'}} onClick={()=>setShowAddApprover(true)}>+ Add a claims approver</Btn>
         )}
+      </div>
+
+      <div style={{background:C.navyLight,border:`1px solid ${C.navy}`,borderRadius:'12px',padding:'14px 16px',marginTop:'16px'}}>
+        <div style={{fontSize:'13px',fontWeight:700,color:C.navy,marginBottom:'4px'}}>Agents appointed to you ({appointedAgents.length})</div>
+        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>Offboarding only removes their appointment to you - they keep their own account and any other insurer they're appointed to.</div>
+        {appointedAgents.length===0&&<div style={{fontSize:'12px',color:C.textMuted}}>None yet.</div>}
+        {appointedAgents.map(r=>(
+          <div key={r.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'6px'}}>
+            <div>
+              <div style={{fontSize:'13px'}}>{r.agents.full_name}</div>
+              <div style={{fontSize:'11px',color:C.textMuted}}>{r.agents.medsa_id}</div>
+            </div>
+            <span onClick={()=>offboardingId!==r.id&&offboardAgent(r)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===r.id?'Offboarding…':'Offboard'}</span>
+          </div>
+        ))}
       </div>
 
       <div style={{background:C.navyLight,border:`1px solid ${C.navy}`,borderRadius:'12px',padding:'14px 16px',marginTop:'16px'}}>
