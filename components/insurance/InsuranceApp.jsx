@@ -2232,13 +2232,19 @@ export function InsuranceAdminClaimsLog({ onOpenClaim, company }) {
 // want to deal with Stripe on that side at all, just a confirming
 // mechanism once the money has actually landed in the insurer's own
 // system. See the payment-confirmation API work instead.)
-// Per your call: no Stripe for the platform subscription any more - bank
-// transfer only, arranged directly with the insurer's billing contact and
-// confirmed on medsa-admin's side (markBankTransferReceived), which is
-// also now what gates approve_insurer.js issuing a login at all - receive
-// payment first, not bill-after-activating. By the time an insurer can
-// ever sign in, the first month's transfer has already been confirmed, so
-// this screen is read-only status, not something they act on.
+// Per your call: no Stripe for the platform fee any more - it's a real
+// contracted fee, billed annually per the signed contract's own terms
+// (not a Stripe-style monthly subscription), by bank transfer only,
+// arranged directly with the insurer's billing contact and confirmed on
+// medsa-admin's side (markBankTransferReceived), which is also now what
+// gates approve_insurer.js issuing a login at all - receive payment
+// first, not bill-after-activating. By the time an insurer can ever sign
+// in, the first year's transfer has already been confirmed, so this
+// screen is read-only status, not something they act on. (The
+// subscription_fee_hkd_monthly/subscription_status/
+// subscription_current_period_end column names are legacy from the
+// Stripe-subscription design this replaced - they hold the real annual
+// fee/status/paid-through-date now; a rename is pending.)
 function PaymentsManager({ company }) {
   const [status,setStatus]=useState(null)
   const [loading,setLoading]=useState(true)
@@ -2260,16 +2266,16 @@ function PaymentsManager({ company }) {
   return (
     <div style={{padding:'16px 20px'}}>
       <Card style={{padding:'16px 18px',marginBottom:'16px'}}>
-        <div style={{fontSize:'14px',fontWeight:700,marginBottom:'4px'}}>Medsa platform subscription</div>
-        <div style={{fontSize:'12px',color:C.textSub,marginBottom:'10px'}}>Medsa's own revenue is a flat monthly fee for platform access - not a per-case or commission-shaped charge. Billed by bank transfer, arranged directly with your billing contact - nothing to do on this screen.</div>
+        <div style={{fontSize:'14px',fontWeight:700,marginBottom:'4px'}}>Medsa platform fee</div>
+        <div style={{fontSize:'12px',color:C.textSub,marginBottom:'10px'}}>Medsa's own revenue is a flat annual platform fee, set in your signed contract - not a per-case or commission-shaped charge. Billed by bank transfer, arranged directly with your billing contact - nothing to do on this screen.</div>
         <div style={{display:'flex',alignItems:'center',gap:'8px'}}>
-          <div style={{fontSize:'16px',fontWeight:700}}>{status.subscription_fee_hkd_monthly ? `HK$${status.subscription_fee_hkd_monthly}/mo` : 'Not set yet'}</div>
+          <div style={{fontSize:'16px',fontWeight:700}}>{status.subscription_fee_hkd_monthly ? `HK$${status.subscription_fee_hkd_monthly}/yr` : 'Not set yet'}</div>
           <span style={{fontSize:'10px',padding:'3px 9px',borderRadius:'20px',fontWeight:600,background:subscriptionSettled?C.greenLight:status.subscription_status==='past_due'?C.amberLight:C.card,color:subscriptionSettled?C.green:status.subscription_status==='past_due'?C.amber:C.textMuted}}>
-            {subscriptionSettled?'Active':status.subscription_status==='past_due'?'Payment past due':status.subscription_status==='canceled'?'Cancelled':'Not started'}
+            {subscriptionSettled?'Paid':status.subscription_status==='past_due'?'Payment past due':status.subscription_status==='canceled'?'Cancelled':'Not started'}
           </span>
         </div>
         {subscriptionSettled&&status.subscription_current_period_end&&
-          <div style={{fontSize:'11px',color:C.textSub,marginTop:'6px'}}>Paid through {new Date(status.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next month's transfer.</div>}
+          <div style={{fontSize:'11px',color:C.textSub,marginTop:'6px'}}>Paid through {new Date(status.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next year's transfer.</div>}
         {!subscriptionSettled&&
           <div style={{marginTop:'12px',padding:'10px 12px',background:C.cream,borderRadius:'8px',fontSize:'12px',color:C.textSub}}>Medsa will contact your billing contact directly with transfer details. This screen updates once Medsa confirms it's received.</div>}
       </Card>
