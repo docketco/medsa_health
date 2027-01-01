@@ -6103,7 +6103,7 @@ function InsuranceScreen({ isEn, claims=[], patient={}, records=[], deepLinkInqu
     // premium stopped clearing doesn't just vanish once it lapses - the
     // patient needs to actually see that it ended and why, not have it
     // silently disappear from "Policy on file" with no explanation.
-    const { data: lapsed } = await supabase.from('agent_policies').select('id, plan_name, lapsed_at, insurance_plans(company_name)').eq('patient_id', patientRow.id).eq('status','lapsed').order('lapsed_at',{ascending:false})
+    const { data: lapsed } = await supabase.from('agent_policies').select('id, plan_name, lapsed_at, stripe_subscription_id, insurance_plans(company_name)').eq('patient_id', patientRow.id).eq('status','lapsed').order('lapsed_at',{ascending:false})
     setLapsedPolicies(lapsed||[])
     const companyNames = [...new Set((all||[]).map(p=>p.insurance_plans?.company_name).filter(Boolean))]
     if (companyNames.length>0) {
@@ -6613,9 +6613,21 @@ function InsuranceScreen({ isEn, claims=[], patient={}, records=[], deepLinkInqu
           needs a fresh application. Shown plainly rather than letting
           the policy just disappear with no trace. */}
       {!policyLoading&&lapsedPolicies.length>0&&<div style={{margin:'0 16px 10px'}}>
+        {/* Two different real causes land on the same status='lapsed' row
+            - a self-serve monthly card payment that stopped clearing
+            (stripe_subscription_id set), or an agent-written policy whose
+            renewal simply never finished in time (policy_renewal_
+            lifecycle.js). Real bug found this round: this banner always
+            showed the card-payment wording regardless of which actually
+            happened - confusing/wrong for a renewal that was never about
+            a card at all. Deliberately plain either way, no mention of
+            the grace period that led here - nothing here should read as
+            "you still have time," only "this ended, apply again." */}
         {lapsedPolicies.map(p=><div key={p.id} style={{background:C.redLight,border:`0.5px solid ${C.red}`,borderRadius:'10px',padding:'10px 14px',marginBottom:'6px'}}>
           <div style={{fontSize:'12px',fontWeight:600,color:C.red}}>{isEn?`${p.plan_name} - coverage ended`:`${p.plan_name} - 保障已終止`}</div>
-          <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px'}}>{isEn?`Your card payment couldn't be collected and coverage lapsed on ${new Date(p.lapsed_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}. To get covered again, you'll need to apply and be screened as a new application.`:`信用卡付款未能成功扣取,保障已於${new Date(p.lapsed_at).toLocaleDateString('zh-HK',{day:'numeric',month:'short',year:'numeric'})}終止。如需重新投保,須以新申請重新辦理。`}</div>
+          <div style={{fontSize:'11px',color:C.textSub,marginTop:'2px'}}>{p.stripe_subscription_id
+            ? (isEn?`Your card payment couldn't be collected and coverage lapsed on ${new Date(p.lapsed_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}. To get covered again, you'll need to apply and be screened as a new application.`:`信用卡付款未能成功扣取,保障已於${new Date(p.lapsed_at).toLocaleDateString('zh-HK',{day:'numeric',month:'short',year:'numeric'})}終止。如需重新投保,須以新申請重新辦理。`)
+            : (isEn?`This policy's renewal wasn't completed in time and coverage ended on ${new Date(p.lapsed_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}. To get covered again, you'll need to apply and be screened as a new application.`:`此保單未能及時完成續保,保障已於${new Date(p.lapsed_at).toLocaleDateString('zh-HK',{day:'numeric',month:'short',year:'numeric'})}終止。如需重新投保,須以新申請重新辦理。`)}</div>
         </div>)}
       </div>}
       {!policyLoading&&heldPolicies.length>0&&<SecLabel>{isEn?'Policy on file':'已存檔保單'}</SecLabel>}

@@ -1694,6 +1694,15 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
   }
 
   async function handleUploadForSignature() {
+    // Terms (date/premium) are locked in HERE now, at the same time as
+    // the contract upload - per your call, the contract document and the
+    // terms of record were two disconnected steps before (a contract
+    // could go out for signature with no figures tied to it yet, then the
+    // agent typed a date/premium separately afterward that was only ever
+    // supposed to match what's actually in the file). Now what the patient
+    // signs and what the system records as the real terms are locked
+    // together, in one action, before it ever reaches the patient.
+    if (!newDate || !newPremium) { setError('Set the new renewal date and premium before sending.'); return }
     if (!contractFile) { setError('Upload the new contract to send for signature.'); return }
     setSaving(true)
     setError(null)
@@ -1705,6 +1714,8 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
         contract_file_path: filePath,
         contract_uploaded_at: new Date().toISOString(),
         contract_ready_at: new Date().toISOString(),
+        renewal_date: newDate,
+        premium: parseFloat(newPremium) || policy.premium,
       }).eq('id', policy.id)
       if (updErr) throw updErr
       onRenewed()
@@ -1718,15 +1729,15 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
   async function handleSaveTerms() {
     // This used to flip status to 'active' directly - an agent confirming
     // their own commission-earning renewal was the same conflict of
-    // interest as the old confirm_payment.js. Now this just locks in the
-    // proposed terms and hands off to the insurer's own back-office
-    // (pages/api/insurer/confirm_renewal.js) - the only place a renewal
-    // actually goes active again.
+    // interest as the old confirm_payment.js. Now this just hands off to
+    // the insurer's own back-office (pages/api/insurer/confirm_renewal.js)
+    // - the only place a renewal actually goes active again. The terms
+    // themselves (date/premium) are already locked in from
+    // handleUploadForSignature above, before the patient ever signed -
+    // nothing left to set here, just the send-to-insurer handoff.
     setSaving(true)
     setError(null)
     const { error: updErr } = await supabase.from('agent_policies').update({
-      renewal_date: newDate,
-      premium: parseFloat(newPremium) || policy.premium,
       renewal_terms_confirmed_at: new Date().toISOString(),
     }).eq('id', policy.id)
     setSaving(false)
@@ -1739,8 +1750,8 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
       <div onClick={e=>e.stopPropagation()} style={{background:C.cream,borderRadius:'16px',width:'100%',maxWidth:440,padding:'24px',maxHeight:'85vh',overflowY:'auto'}}>
         <div style={{fontSize:'16px',fontWeight:700,marginBottom:'4px'}}>
           {stage==='prep'&&'Start renewal'}
-          {stage==='checklist'&&'Upload contract for signature'}
-          {stage==='awaiting_signature'&&'Send renewal terms'}
+          {stage==='checklist'&&'Lock terms & send contract for signature'}
+          {stage==='awaiting_signature'&&'Send to insurer'}
           {stage==='awaiting_insurer'&&'Awaiting insurer confirmation'}
         </div>
         <div style={{fontSize:'13px',color:C.textSub,marginBottom:'18px'}}>{policy.patient_name} - {policy.plan_name}</div>
@@ -1773,13 +1784,17 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
               </div>
             ))}
           </div>
-          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'12px',lineHeight:1.5}}>Once you have the new contract drafted, upload it here. The patient will see it's ready and be asked to review and confirm.</div>
-          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Upload new contract</div>
+          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'12px',lineHeight:1.5}}>Set the new terms and attach the matching contract together - what the patient signs should always be exactly what gets recorded. They'll see it's ready and be asked to review and sign.</div>
+          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>New renewal date</div>
+          <input value={newDate} onChange={e=>setNewDate(e.target.value)} type="date" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'14px',boxSizing:'border-box'}}/>
+          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Premium (HK$/mo)</div>
+          <input value={newPremium} onChange={e=>setNewPremium(e.target.value)} type="number" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'14px',boxSizing:'border-box'}}/>
+          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Upload new contract (reflecting the terms above)</div>
           <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e=>setContractFile(e.target.files[0])} style={{width:'100%',fontSize:'12px',marginBottom:'20px'}}/>
           {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{error}</div>}
           <div style={{display:'flex',gap:'8px'}}>
             <Btn style={{flex:1}} onClick={onClose}>Close</Btn>
-            <Btn variant="primary" style={{flex:1}} onClick={handleUploadForSignature} disabled={saving}>{saving?'Uploading...':'Send for review & signature'}</Btn>
+            <Btn variant="primary" style={{flex:1}} onClick={handleUploadForSignature} disabled={saving}>{saving?'Sending...':'Lock terms & send for signature'}</Btn>
           </div>
         </>}
 
@@ -1789,11 +1804,13 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
               ? `\u2713 Patient reviewed and signed on ${new Date(policy.patient_signed_at).toLocaleDateString('en-HK',{day:'numeric',month:'short'})}`
               : '\u25c7 Contract sent - awaiting patient review and signature'}
           </div>
-          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>New renewal date</div>
-          <input value={newDate} onChange={e=>setNewDate(e.target.value)} type="date" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'14px',boxSizing:'border-box'}}/>
-          <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Premium (HK$/mo)</div>
-          <input value={newPremium} onChange={e=>setNewPremium(e.target.value)} type="number" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'10px 12px',fontSize:'13px',marginBottom:'14px',boxSizing:'border-box'}}/>
-          {!policy.patient_signed_at&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px',lineHeight:1.5}}>You can set the terms now, but you can only send them to the insurer once the patient has signed.</div>}
+          {/* Read-only now - the terms were already locked in alongside
+              the contract upload in the checklist stage above, so there's
+              nothing left to edit here, only to confirm and send on. */}
+          <div style={{background:C.card,borderRadius:'8px',padding:'12px 14px',marginBottom:'18px'}}>
+            <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'2px'}}>Locked renewal terms</div>
+            <div style={{fontSize:'13px',fontWeight:600}}>HK${policy.premium}/mo from {policy.renewal_date?new Date(policy.renewal_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''}</div>
+          </div>
           {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{error}</div>}
           <div style={{display:'flex',gap:'8px'}}>
             <Btn style={{flex:1}} onClick={onClose}>Close</Btn>
@@ -2193,7 +2210,14 @@ function PlanInquiriesScreen({ agent, onConvert }) {
 
 function RenewalsScreen({ agent, policies, onRenewed }) {
   const [renewingPolicy,setRenewingPolicy]=useState(null)
-  const withRenewal = policies.filter(p=>p.renewal_date).map(p=>({...p, d:daysUntil(p.renewal_date)})).sort((a,b)=>a.d-b.d)
+  // Lapsed is terminal now, per your call - once it's actually lapsed
+  // (30+ days past renewal_date with nothing confirmed, see
+  // policy_renewal_lifecycle.js), it can no longer be renewed at all, only
+  // written fresh as a new application. Kept in its own group below, never
+  // mixed into Overdue (which is only for a policy that can STILL be
+  // renewed).
+  const lapsedList = policies.filter(p=>p.status==='lapsed' && p.renewal_date).map(p=>({...p, d:daysUntil(p.renewal_date)})).sort((a,b)=>a.d-b.d)
+  const withRenewal = policies.filter(p=>p.renewal_date && p.status!=='lapsed').map(p=>({...p, d:daysUntil(p.renewal_date)})).sort((a,b)=>a.d-b.d)
   const overdue = withRenewal.filter(p=>p.d<0)
   const soon = withRenewal.filter(p=>p.d>=0&&p.d<=30)
   const later = withRenewal.filter(p=>p.d>30)
@@ -2216,6 +2240,11 @@ function RenewalsScreen({ agent, policies, onRenewed }) {
                   <div style={{fontSize:'11px',color:C.textMuted}}>{new Date(p.renewal_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}</div>
                 </div>
               </div>
+              {/* Agent-only - per your call, the patient side never sees
+                  this framing ("still have time") since it'd just invite
+                  waiting. Agent needs to know the real deadline, though:
+                  once this lapses it's not renewable at all any more. */}
+              {p.d<0&&<div style={{fontSize:'11px',color:C.red,marginBottom:'8px'}}>{30+p.d<=0?'Lapses any day now':`${30+p.d}d left before this lapses for good`}</div>}
               {p.status==='renewal_in_progress'&&!p.contract_ready_at&&<Badge text="Renewal in progress" type="waiting"/>}
               {p.status==='renewal_in_progress'&&p.contract_ready_at&&!p.patient_signed_at&&!p.renewal_terms_confirmed_at&&<Badge text="Awaiting signature" type="due"/>}
               {p.status==='renewal_in_progress'&&p.patient_signed_at&&!p.renewal_terms_confirmed_at&&<Badge text="Signed - ready to send" type="ok"/>}
@@ -2225,8 +2254,8 @@ function RenewalsScreen({ agent, policies, onRenewed }) {
                 <Btn variant="primary" style={{width:'100%',fontSize:'12px'}} onClick={()=>setRenewingPolicy(p)}>
                   {p.status!=='renewal_in_progress' ? 'Start renewal'
                     : p.renewal_terms_confirmed_at ? 'View status'
-                    : p.contract_ready_at ? 'Send terms to insurer'
-                    : 'Upload contract for signature'}
+                    : p.contract_ready_at ? 'Send to insurer'
+                    : 'Lock terms & send for signature'}
                 </Btn>
               </div>
             </Card>
@@ -2245,7 +2274,19 @@ function RenewalsScreen({ agent, policies, onRenewed }) {
       <Group title="Overdue" items={overdue} color={C.red}/>
       <Group title="Due within 30 days" items={soon} color={C.amber}/>
       <Group title="Later" items={later} color={C.textSub}/>
-      {withRenewal.length===0&&<div style={{textAlign:'center',padding:'40px 20px',color:C.textMuted,fontSize:'13px'}}>No policies with renewal dates yet.</div>}
+      {lapsedList.length>0&&<>
+        <SecLabel>Lapsed - can no longer be renewed</SecLabel>
+        <div style={{display:'flex',flexDirection:'column',gap:'8px',marginBottom:'20px'}}>
+          {lapsedList.map((p,i)=>(
+            <Card key={i} style={{padding:'12px 16px'}}>
+              <div style={{fontSize:'13px',fontWeight:500}}>{p.patient_name}</div>
+              <div style={{fontSize:'12px',color:C.textSub,marginBottom:'6px'}}>{p.plan_name}{agent.agent_type==='independent'&&p.institutions?.name?` - ${p.institutions.name}`:''}</div>
+              <div style={{fontSize:'11px',color:C.textMuted}}>Lapsed {p.lapsed_at?new Date(p.lapsed_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''} - more than 30 days past its renewal date. This can't be renewed any more; write it as a new application if the patient still wants cover.</div>
+            </Card>
+          ))}
+        </div>
+      </>}
+      {withRenewal.length===0&&lapsedList.length===0&&<div style={{textAlign:'center',padding:'40px 20px',color:C.textMuted,fontSize:'13px'}}>No policies with renewal dates yet.</div>}
       <RenewPolicyModal policy={renewingPolicy} onClose={()=>setRenewingPolicy(null)} onRenewed={()=>{setRenewingPolicy(null);onRenewed()}}/>
     </PageWrap>
   )
