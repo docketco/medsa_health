@@ -1042,16 +1042,24 @@ function PartnersTab() {
     }
   }
 
-  // Per your call: no Stripe for this at all - the platform subscription is
-  // billed by bank transfer only, arranged directly with the insurer's
-  // billing contact outside this app. This is the one mechanism that
-  // tracks it: advances a month at a time, and (since approveInsurer now
-  // requires subscription_status==='active' before it'll issue a login)
-  // this is also what the admin uses to record that the FIRST month's
-  // transfer actually landed, before this insurer ever gets a login -
-  // receive payment first, not bill-after-activating.
+  // Per your call: no Stripe for this at all - this is a real contracted
+  // platform fee, billed annually per the signed contract's own terms
+  // (not a Stripe-style monthly subscription), by bank transfer only,
+  // arranged directly with the insurer's billing contact outside this
+  // app. This is the one mechanism that tracks it: advances a year at a
+  // time, and (since approveInsurer now requires
+  // subscription_status==='active' before it'll issue a login) this is
+  // also what the admin uses to record that the FIRST year's transfer
+  // actually landed, before this insurer ever gets a login - receive
+  // payment first, not bill-after-activating.
+  //
+  // The column names below (subscription_status/subscription_fee_hkd_monthly/
+  // subscription_current_period_end) still read "subscription"/"monthly" -
+  // that's legacy from the Stripe-subscription design this replaced.
+  // They hold the real annual fee/status/paid-through-date now; a rename
+  // is pending, it's just a bigger migration than this fix needed.
   async function markBankTransferReceived(company) {
-    const until = new Date(); until.setMonth(until.getMonth() + 1)
+    const until = new Date(); until.setFullYear(until.getFullYear() + 1)
     await supabase.from('insurance_companies').update({
       subscription_status: 'active', subscription_payment_method: 'bank', subscription_current_period_end: until.toISOString(),
     }).eq('id', company.id)
@@ -1194,7 +1202,7 @@ function PartnersTab() {
           </div>
           {c.status==='pending'&&(()=>{
             // Per your call: receive payment first, not bill-after-
-            // activating - the platform subscription's first bank
+            // activating - the contracted platform fee's first bank
             // transfer (see markBankTransferReceived below) now has to
             // actually land, same as the other 3 real checkpoints, before
             // this button will issue a login. approve_insurer.js enforces
@@ -1205,7 +1213,7 @@ function PartnersTab() {
             <PartnerChecklist entity={c} entityType="insurer" onChanged={load}/>
             <button onClick={()=>approveInsurer(c)} disabled={approvingId===c.id||notReady} style={{width:'100%',padding:'10px',background:notReady?C.card:C.amber,color:notReady?C.textMuted:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:notReady?'not-allowed':'pointer'}}>{approvingId===c.id?'Approving…':'Approve & activate - issues login'}</button>
             {notReady&&(!c.subscription_fee_hkd_monthly||c.subscription_status!=='active')&&c.contract_signed_at&&c.integration_configured_at&&c.payment_confirmed_at&&
-              <div style={{fontSize:'11px',color:C.textMuted,marginTop:'6px'}}>Still needs: {!c.subscription_fee_hkd_monthly?'a subscription fee set':'this month\'s bank transfer marked received'} below.</div>}
+              <div style={{fontSize:'11px',color:C.textMuted,marginTop:'6px'}}>Still needs: {!c.subscription_fee_hkd_monthly?'a contracted platform fee set':'this year\'s bank transfer marked received'} below.</div>}
           </div>
             )
           })()}
@@ -1237,13 +1245,14 @@ function PartnersTab() {
             {savedReferralFeeId===c.id&&<span style={{fontSize:'11px',color:C.green,fontWeight:600}}>✓ Saved</span>}
             <div style={{fontSize:'10px',color:C.textMuted}}>of the agent's commission on this insurer's plans</div>
           </div>}
-          {/* Medsa's actual revenue model: a flat monthly platform
-              subscription, not a per-policy/commission-shaped fee - see
-              the state comment above for why that matters regulatorily.
-              Applies uniformly whether a policy was sold by an agent or
-              through the automated path. */}
+          {/* Medsa's actual revenue model: a real contracted platform fee,
+              billed annually per the signed contract's own terms (not a
+              Stripe-style monthly subscription, and not a per-policy/
+              commission-shaped fee - see the state comment above for why
+              that matters regulatorily). Applies uniformly whether a
+              policy was sold by an agent or through the automated path. */}
           <div style={{display:'flex',alignItems:'center',gap:'8px',marginBottom:'6px',flexWrap:'wrap'}}>
-            <div style={{fontSize:'11px',color:C.textSub,flexShrink:0}}>Platform subscription (HK$/month):</div>
+            <div style={{fontSize:'11px',color:C.textSub,flexShrink:0}}>Contracted platform fee (HK$/year):</div>
             <input type="number" value={subscriptionFeeDrafts[c.id] ?? (c.subscription_fee_hkd_monthly ?? '')}
               onChange={e=>{setSubscriptionFeeDrafts(d=>({...d,[c.id]:e.target.value}));setSavedSubscriptionFeeId(null)}}
               placeholder="0" style={{width:70,padding:'4px 6px',fontSize:'11px',border:`0.5px solid ${C.border}`,borderRadius:'6px'}}/>
@@ -1253,15 +1262,15 @@ function PartnersTab() {
             </button>
             {savedSubscriptionFeeId===c.id&&<span style={{fontSize:'11px',color:C.green,fontWeight:600}}>✓ Saved</span>}
             <span style={{fontSize:'10px',padding:'2px 8px',borderRadius:'20px',fontWeight:600,background:c.subscription_status==='active'?C.greenLight:c.subscription_status==='past_due'?C.amberLight:C.card,color:c.subscription_status==='active'?C.green:c.subscription_status==='past_due'?C.amber:C.textMuted}}>
-              {c.subscription_status==='active'?'Subscription active':c.subscription_status==='past_due'?'Payment past due':c.subscription_status==='canceled'?'Cancelled':'No subscription yet'}
+              {c.subscription_status==='active'?'Fee paid':c.subscription_status==='past_due'?'Payment past due':c.subscription_status==='canceled'?'Cancelled':'No fee set yet'}
             </span>
           </div>
           {/* Bank transfer only now (per your call, no Stripe) - there's no
               auto-renewing billing system advancing this on its own, so
-              "Active until" means "through the month Medsa last confirmed
+              "Paid through" means "through the year Medsa last confirmed
               a transfer for," not a real auto-renewal. */}
           {c.subscription_status==='active'&&c.subscription_current_period_end&&
-            <div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>Paid through {new Date(c.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next month's transfer.</div>}
+            <div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>Paid through {new Date(c.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next year's transfer.</div>}
           {/* Underwriting is always the insurer's own call, made through
               their own login (/underwriter-portal) - never Medsa's.
               underwriting_delegated_to_medsa stays false for every
@@ -1285,9 +1294,9 @@ function PartnersTab() {
             </div>}
           </div>
           {c.subscription_status!=='active'&&c.subscription_fee_hkd_monthly&&
-            <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Mark {c.status==='pending'?"first month's":"this month's"} bank transfer received</button>}
+            <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Mark {c.status==='pending'?"first year's":"this year's"} bank transfer received</button>}
           {c.subscription_status==='active'&&
-            <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'6px',background:C.card,border:'none',borderRadius:'8px',fontSize:'11px',cursor:'pointer'}}>Advance another month (next transfer received)</button>}
+            <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'6px',background:C.card,border:'none',borderRadius:'8px',fontSize:'11px',cursor:'pointer'}}>Advance another year (next transfer received)</button>}
           {renewingId===c.id
             ? <div style={{marginBottom:'8px'}}>
                 <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Same as onboarding: new expiry date, the new signed contract itself, and who signed it - all three, every renewal.</div>

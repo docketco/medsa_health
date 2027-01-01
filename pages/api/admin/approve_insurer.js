@@ -8,10 +8,11 @@
 // API integration and confirmed payment terms - a partnered insurer gets
 // real plan listings and client-profile access, so it doesn't get
 // activated on a single click any more than a TPA clinic does (see
-// activate_tpa_clinic.js). Also now gated on the subscription itself:
-// bank transfer only (no Stripe), and the first month's transfer has to
-// actually be marked received before this will issue a login - payment
-// comes first, not after.
+// activate_tpa_clinic.js). Also now gated on the platform fee itself: a
+// real contracted fee, billed annually per the signed contract's own
+// terms (not a Stripe subscription), by bank transfer only - and the
+// first year's transfer has to actually be marked received before this
+// will issue a login. Payment comes first, not after.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
@@ -32,18 +33,22 @@ export default async function handler(req, res) {
   if (!pending.contract_signed_at) missing.push('signed contract')
   if (!pending.integration_configured_at) missing.push('API integration')
   if (!pending.payment_confirmed_at) missing.push('payment terms')
-  // Per your call: no subscription price set means there's nothing to
-  // actually bill them for platform access, so activation shouldn't be
-  // possible yet either - same "can't skip a real step" reasoning as the
-  // 3 checkpoints above.
-  if (!pending.subscription_fee_hkd_monthly) missing.push('subscription price')
+  // Per your call: no contracted platform fee set means there's nothing
+  // to actually bill them for platform access, so activation shouldn't
+  // be possible yet either - same "can't skip a real step" reasoning as
+  // the 3 checkpoints above. This is a real annual fee written into the
+  // signed contract now, not a Stripe subscription - the column is
+  // still named subscription_fee_hkd_monthly (a rename is pending, see
+  // medsa-admin.jsx's markBankTransferReceived comment) but holds the
+  // annual amount.
+  if (!pending.subscription_fee_hkd_monthly) missing.push('contracted platform fee')
   // Per your call: receive payment first, not bill-after-activating. The
-  // platform subscription is bank transfer only now (no Stripe) - this
-  // requires the first month's transfer to actually be marked received
-  // (medsa-admin's markBankTransferReceived) before a login ever gets
-  // issued, same as the real checkpoints above rather than something
-  // collected afterward through the insurer's own Payments tab.
-  if (pending.subscription_status !== 'active') missing.push("first month's payment (mark the bank transfer received)")
+  // platform fee is bank transfer only now (no Stripe), billed annually
+  // - this requires the first year's transfer to actually be marked
+  // received (medsa-admin's markBankTransferReceived) before a login
+  // ever gets issued, same as the real checkpoints above rather than
+  // something collected afterward through the insurer's own Payments tab.
+  if (pending.subscription_status !== 'active') missing.push("first year's payment (mark the bank transfer received)")
   if (missing.length) return res.status(400).json({ status: 'ERROR', message: `Cannot activate yet - still missing: ${missing.join(', ')}.` })
 
   const { data: company, error: updErr } = await supabase.from('insurance_companies')
