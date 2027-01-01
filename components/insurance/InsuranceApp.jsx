@@ -1876,13 +1876,14 @@ function PolicyRosterScreen({ company }) {
   const [confirmingId,setConfirmingId]=useState(null)
   const [confirmedByName,setConfirmedByName]=useState('')
   const [paymentReference,setPaymentReference]=useState('')
+  const [proofFile,setProofFile]=useState(null)
   const [confirmError,setConfirmError]=useState(null)
   const [confirming,setConfirming]=useState(false)
 
   async function load() {
     setLoading(true)
     const { data } = await supabase.from('agent_policies')
-      .select('id, patient_name, plan_name, policy_number, status, premium, start_date, renewal_date, underwriter_status, underwriter_decision_reason, contract_ready_at, patient_signed_at, renewal_terms_confirmed_at, agents(full_name)')
+      .select('id, patient_name, plan_name, policy_number, status, premium, start_date, renewal_date, underwriter_status, underwriter_decision_reason, contract_ready_at, patient_signed_at, renewal_terms_confirmed_at, premium_confirmed_by, premium_payment_reference, premium_proof_path, agents(full_name)')
       .eq('institution_id', company.institutionRefId).order('created_at', { ascending: false })
     setPolicies(data||[])
     setLoading(false)
@@ -1906,13 +1907,24 @@ function PolicyRosterScreen({ company }) {
     setConfirmError(null)
     const endpoint = p._kind==='renew' ? '/api/insurer/confirm_renewal' : '/api/insurer/mark_premium_received'
     try {
+      // Proof upload is optional (a reference number alone is still
+      // accepted) - per your call, real bank/portal reconciliation is
+      // reference+amount+cycle matching, not always a document. This just
+      // gives finance staff somewhere to attach one when they have it.
+      let proofPath = null
+      if (proofFile) {
+        const path = `${p.id}/premium-proof-${Date.now()}-${proofFile.name}`
+        const { error: upErr } = await supabase.storage.from('policy-contracts').upload(path, proofFile)
+        if (upErr) throw upErr
+        proofPath = path
+      }
       const res = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ policyId: p.id, institutionId: company.institutionRefId, confirmedByName: confirmedByName.trim(), paymentReference: paymentReference.trim()||null }),
+        body: JSON.stringify({ policyId: p.id, institutionId: company.institutionRefId, confirmedByName: confirmedByName.trim(), paymentReference: paymentReference.trim()||null, proofPath }),
       })
       const json = await res.json()
       if (json.status !== 'OK') throw new Error(json.message || 'Could not confirm.')
-      setConfirmingId(null); setConfirmedByName(''); setPaymentReference('')
+      setConfirmingId(null); setConfirmedByName(''); setPaymentReference(''); setProofFile(null)
       load()
     } catch (e) {
       setConfirmError(e.message)
@@ -1927,6 +1939,11 @@ function PolicyRosterScreen({ company }) {
     return [p.patient_name, p.plan_name, p.policy_number].filter(Boolean).some(s => s.toLowerCase().includes(q))
   })
 
+  async function viewPremiumProof(path) {
+    const { data, error } = await supabase.storage.from('policy-contracts').createSignedUrl(path, 300)
+    if (!error && data?.signedUrl) window.open(data.signedUrl, '_blank')
+  }
+
   return (
     <div style={{padding:'16px'}}>
       {actionable.length>0&&<div style={{marginBottom:'18px'}}>
@@ -1939,15 +1956,17 @@ function PolicyRosterScreen({ company }) {
             {confirmingId===`${p._kind}-${p.id}` ? (
               <div>
                 <input value={confirmedByName} onChange={e=>setConfirmedByName(e.target.value)} placeholder="Your name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px',fontFamily:'inherit'}}/>
-                <input value={paymentReference} onChange={e=>setPaymentReference(e.target.value)} placeholder="Payment reference (optional)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'8px',fontFamily:'inherit'}}/>
+                <input value={paymentReference} onChange={e=>setPaymentReference(e.target.value)} placeholder="Payment reference (optional)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',marginBottom:'6px',fontFamily:'inherit'}}/>
+                <div style={{fontSize:'11px',color:C.textMuted,marginBottom:'4px'}}>Proof of payment (optional)</div>
+                <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e=>setProofFile(e.target.files[0])} style={{width:'100%',fontSize:'11px',marginBottom:'8px'}}/>
                 {confirmError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'8px'}}>{confirmError}</div>}
                 <div style={{display:'flex',gap:'8px'}}>
-                  <Btn style={{flex:1,fontSize:'12px'}} onClick={()=>{setConfirmingId(null);setConfirmError(null)}}>Cancel</Btn>
+                  <Btn style={{flex:1,fontSize:'12px'}} onClick={()=>{setConfirmingId(null);setConfirmError(null);setProofFile(null)}}>Cancel</Btn>
                   <Btn variant="primary" style={{flex:1,fontSize:'12px'}} disabled={confirming} onClick={()=>submitConfirm(p)}>{confirming?'Confirming…':'Confirm premium received'}</Btn>
                 </div>
               </div>
             ) : (
-              <Btn variant="primary" style={{width:'100%',fontSize:'12px'}} onClick={()=>{setConfirmingId(`${p._kind}-${p.id}`);setConfirmedByName('');setPaymentReference('');setConfirmError(null)}}>Confirm premium received</Btn>
+              <Btn variant="primary" style={{width:'100%',fontSize:'12px'}} onClick={()=>{setConfirmingId(`${p._kind}-${p.id}`);setConfirmedByName('');setPaymentReference('');setProofFile(null);setConfirmError(null)}}>Confirm premium received</Btn>
             )}
           </Card>
         ))}
@@ -1975,6 +1994,10 @@ function PolicyRosterScreen({ company }) {
               underwriter's stated reason without asking the agent. */}
           {p.underwriter_status==='declined'&&p.underwriter_decision_reason&&
             <div style={{marginTop:'8px',background:C.redLight,borderRadius:'8px',padding:'8px 10px',fontSize:'11px',color:C.red}}>{p.underwriter_decision_reason}</div>}
+          {p.premium_confirmed_by&&<div style={{marginTop:'6px',fontSize:'11px',color:C.textMuted}}>
+            Premium confirmed by {p.premium_confirmed_by}{p.premium_payment_reference?` · ref ${p.premium_payment_reference}`:''}
+            {p.premium_proof_path&&<span onClick={()=>viewPremiumProof(p.premium_proof_path)} style={{color:C.blue,cursor:'pointer',marginLeft:'6px'}}>📎 View proof</span>}
+          </div>}
         </Card>
       ))}
     </div>

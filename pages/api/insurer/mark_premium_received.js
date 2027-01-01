@@ -21,7 +21,7 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-  const { policyId, institutionId, confirmedByName, paymentReference } = req.body || {}
+  const { policyId, institutionId, confirmedByName, paymentReference, proofPath } = req.body || {}
   if (!policyId || !institutionId) return res.status(400).json({ status: 'ERROR', message: 'policyId and institutionId are required.' })
   if (!confirmedByName?.trim()) return res.status(400).json({ status: 'ERROR', message: "Enter who at your company confirmed this - it's kept on the audit record." })
 
@@ -39,6 +39,7 @@ export default async function handler(req, res) {
   const { data: updated } = await supabase.from('agent_policies').update({
     status: 'active', premium_paid_at: nowIso,
     premium_confirmed_by: confirmedByName.trim(), premium_payment_reference: paymentReference?.trim() || null,
+    premium_proof_path: proofPath || null,
   }).eq('id', policyId).eq('status', 'quote').select('id')
   if (!updated || updated.length === 0) return res.status(409).json({ status: 'ERROR', message: 'Someone else already confirmed this.' })
 
