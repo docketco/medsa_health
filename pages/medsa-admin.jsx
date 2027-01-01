@@ -871,6 +871,7 @@ function PartnersTab() {
   }
   const [approvingId, setApprovingId] = useState(null)
   const [approvedPassword, setApprovedPassword] = useState(null)
+  const [regeneratingPwId, setRegeneratingPwId] = useState(null)
   const [referralFeeDrafts, setReferralFeeDrafts] = useState({})
   const [savingReferralFeeId, setSavingReferralFeeId] = useState(null)
   const [savedReferralFeeId, setSavedReferralFeeId] = useState(null)
@@ -911,7 +912,7 @@ function PartnersTab() {
     // institutions.mims_api_key is locked down (see the migration that
     // added policy verification); naming even one ungranted column fails
     // the whole select, and '*' would ask for both.
-    const { data } = await supabase.from('insurance_companies').select('id, name, contact_name, contact_email, contact_phone, status, onboarded_by, created_at, contract_start_date, contract_expiry_date, contract_doc_url, relationship_type, self_serve, medsa_id, institution_ref_id, contract_signed_at, contract_signed_by, integration_configured_at, api_client_id, payment_confirmed_at, payment_note, payment_doc_url, verification_mode, verification_api_url, roster_updated_at, referral_fee_rate_pct, subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end, stripe_payments_enabled, subscription_payment_method, stripe_subscription_id').order('created_at',{ascending:false})
+    const { data } = await supabase.from('insurance_companies').select('id, name, contact_name, contact_email, contact_phone, status, onboarded_by, created_at, contract_start_date, contract_expiry_date, contract_doc_url, relationship_type, self_serve, medsa_id, institution_ref_id, contract_signed_at, contract_signed_by, integration_configured_at, api_client_id, payment_confirmed_at, payment_note, payment_doc_url, verification_mode, verification_api_url, roster_updated_at, referral_fee_rate_pct, subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end, stripe_payments_enabled, subscription_payment_method, stripe_subscription_id, must_reset_password').order('created_at',{ascending:false})
     // New-inquiry counts per company, surfaced right here rather than
     // only visible after drilling into "Manage plans" - that's where
     // "Inquire about plan" on the patient side actually lands, and it
@@ -1121,6 +1122,30 @@ function PartnersTab() {
     }
   }
 
+  // Real fix for "there's no temp password to fall back on" - rather than
+  // storing the plaintext anywhere (a genuine credential-leak risk on a
+  // table anon can read from), this issues a fresh one on demand, shown
+  // once, exactly like the first one approveInsurer gets - works any time
+  // up until the insurer actually claims the account (must_reset_password
+  // flips false once they pick their own password), so it's always
+  // recoverable until then instead of only existing for one render.
+  async function regenerateInsurerPassword(company) {
+    setRegeneratingPwId(company.id)
+    setApprovedPassword(null)
+    try {
+      const res = await fetch('/api/admin/regenerate_insurer_password', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ companyId: company.id }),
+      })
+      const data = await res.json()
+      if (data.status === 'OK') setApprovedPassword({ id: company.id, password: data.tempPassword, emailSent: false })
+      else setApprovedPassword({ id: company.id, error: data.message })
+    } finally {
+      setRegeneratingPwId(null)
+      load()
+    }
+  }
+
   async function handleRenew(company) {
     // Same gate as every contract-touching flow now, per your call: set
     // expiry date -> upload the actual new contract -> name of signatory
@@ -1203,12 +1228,21 @@ function PartnersTab() {
             </div>
           </div>
           {c.status==='pending'&&<div style={{marginBottom:'8px'}}>
+            <PartnerChecklist entity={c} entityType="insurer" onChanged={load}/>
+            <button onClick={()=>approveInsurer(c)} disabled={approvingId===c.id||!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at} style={{width:'100%',padding:'10px',background:(!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at)?C.card:C.amber,color:(!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at)?C.textMuted:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:(!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at)?'not-allowed':'pointer'}}>{approvingId===c.id?'Approving…':'Approve & activate - issues login'}</button>
+          </div>}
+          {/* Not persisted anywhere (plaintext temp passwords aren't safe
+              to store on a table anon can read from) - instead this stays
+              available the whole time the account is unclaimed, not just
+              for the one render right after approval, so it's an actual
+              backup rather than something gone the instant the list
+              reloads. */}
+          {c.status==='active'&&c.must_reset_password&&<div style={{marginBottom:'8px'}}>
             {approvedPassword?.id===c.id
-              ? <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px 12px',fontSize:'12px'}}>Approved. Temp password: <strong style={{letterSpacing:'0.5px'}}>{approvedPassword.password}</strong>{approvedPassword.emailSent ? ` - emailed to ${c.contact_email}.` : ` - not emailed (${approvedPassword.emailReason||'email not configured'}), send it to ${c.contact_email} yourself.`}</div>
-              : <>
-                  <PartnerChecklist entity={c} entityType="insurer" onChanged={load}/>
-                  <button onClick={()=>approveInsurer(c)} disabled={approvingId===c.id||!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at} style={{width:'100%',padding:'10px',background:(!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at)?C.card:C.amber,color:(!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at)?C.textMuted:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:(!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at)?'not-allowed':'pointer'}}>{approvingId===c.id?'Approving…':'Approve & activate - issues login'}</button>
-                </>}
+              ? (approvedPassword.error
+                  ? <div style={{background:C.redLight,border:`0.5px solid ${C.red}`,borderRadius:'8px',padding:'10px 12px',fontSize:'12px',color:C.red}}>{approvedPassword.error}</div>
+                  : <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px 12px',fontSize:'12px'}}>Temp password: <strong style={{letterSpacing:'0.5px'}}>{approvedPassword.password}</strong> - shown once, write it down now.</div>)
+              : <button onClick={()=>regenerateInsurerPassword(c)} disabled={regeneratingPwId===c.id} style={{width:'100%',padding:'8px',background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{regeneratingPwId===c.id?'Generating…':'Not yet claimed - show temp password'}</button>}
           </div>}
           {c.contract_expiry_date
             ? <div style={{fontSize:'11px',marginBottom:'8px',color:expiringSoon?C.amber:C.textMuted,fontWeight:expiringSoon?600:400}}>{expiringSoon?`⚠ Contract expires in ${daysLeft} day${daysLeft===1?'':'s'} - send a new one`:`Contract until ${c.contract_expiry_date}`}{c.contract_doc_url?' · signed copy on file':''}</div>
