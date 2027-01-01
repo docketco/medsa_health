@@ -90,7 +90,7 @@ export default function MedsaAdminPage() {
             neither is core to the insurer/agent/patient bridge this app
             is now scoped to. ConfinementHelpersTab and VerifiedProsTab
             left defined/untouched below (frozen, not deleted). */}
-        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['cardorders','badge','Card Orders'],['shareoutreach','badge','Share Outreach'],['clinicrequests','alert','Clinic Requests'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
+        {[['carousel','slides','Carousel'],['plans','records','Plans'],['claims','alert','Claims'],...(COMMUNITY_ENABLED?[['forum','community','Forum']]:[]),['partners','insurance','Insurers'],['agentverification','badge','Agent Verification'],['clinics','building','Clinics'],['scandomains','badge','Scan Domains'],['cardorders','badge','Card Orders'],['shareoutreach','badge','Share Outreach'],['apiclients','badge','API Clients'],['recovery','badge','Recovery'],['accountrequests','alert','Account Requests'],['roster','records','Policy Roster'],['adulttransfers','alert','Adult Transfers'],['notices','alert','Notices'],['qa','alert','QA Tools']].map(([k,ic,l])=>(
           <div key={k} onClick={()=>setTab(k)} style={{position:'relative',flex:1,minWidth:70,padding:'10px',borderRadius:'8px',textAlign:'center',fontSize:'13px',fontWeight:600,cursor:'pointer',background:tab===k?C.green:C.card,color:tab===k?'#fff':C.text,display:'flex',flexDirection:'column',alignItems:'center',gap:'4px'}}>
             {k==='agentverification'&&pendingAgentCount>0&&<span style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{pendingAgentCount}</span>}
             {k==='clinics'&&expiringClinicsCount>0&&<span title="contracts expiring within 6 months" style={{position:'absolute',top:'4px',right:'6px',minWidth:'16px',height:'16px',padding:'0 3px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{expiringClinicsCount}</span>}
@@ -115,7 +115,6 @@ export default function MedsaAdminPage() {
       {tab==='scandomains' && <ScanDomainsTab/>}
       {tab==='cardorders' && <CardOrdersTab/>}
       {tab==='shareoutreach' && <ShareOutreachTab/>}
-      {tab==='clinicrequests' && <ClinicVerificationRequestsTab/>}
       {false&&tab==='tpa' && <TpaClinicsTab/>}
       {tab==='apiclients' && <ApiClientsTab/>}
       {tab==='recovery' && <AccountRecoveryTab/>}
@@ -1163,6 +1162,13 @@ function PartnersTab() {
         file_path: company.contract_doc_url, start_date: company.contract_start_date, end_date: company.contract_expiry_date,
         verified_by: company.contract_signed_by, verified_at: company.contract_signed_at,
       })
+      // Real bug you caught: Contract history was cached forever once
+      // opened once (loadHistory's own `if (historyEntries[c.id]) return`),
+      // so a renewal archived here never showed up if you'd already looked
+      // at this company's history earlier in the session - looked like
+      // renewing "doesn't add new contracts to the list." Dropping the
+      // cached entry means the next open refetches instead of reusing it.
+      setHistoryEntries(prev => { const next = { ...prev }; delete next[company.id]; return next })
     }
     await supabase.from('insurance_companies').update({
       contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10),
@@ -1877,6 +1883,13 @@ function ScanDomainsTab() {
         file_path: d.contract_file_path, start_date: d.contract_start_date, end_date: d.contract_expiry_date,
         verified_by: d.contract_verified_by, verified_at: d.contract_verified_at,
       })
+      // Real bug you caught: Contract history was cached forever once
+      // opened once (loadHistory's own `if (historyEntries[d.id]) return`),
+      // so a renewal archived here never showed up if you'd already looked
+      // at this domain's history earlier in the session - looked like
+      // renewing "doesn't add new contracts to the list." Dropping the
+      // cached entry means the next open refetches instead of reusing it.
+      setHistoryEntries(prev => { const next = { ...prev }; delete next[d.id]; return next })
     }
     await supabase.from('contracted_scan_domains').update({
       contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10),
@@ -2277,9 +2290,17 @@ function ShareOutreachTab() {
 // confirm it's real, then approves. Approving calls the same
 // create_clinic_account path the self-serve signup uses, so a
 // manually-onboarded clinic works identically afterward.
-function ClinicVerificationRequestsTab() {
+// Was its own top-level nav tab (Clinic Requests) - per your call, this is
+// really a sub-concern of Clinics (both are "a clinic trying to get onto
+// Medsa", just two different account types underneath - ClinicOps EMR vs.
+// claim-portal-only), so it's rendered as a collapsible section inside
+// ClinicsTab now instead of its own tab. Collapsed by default, same as
+// every "Contract history" block in this file, but shows an open-request
+// count right on the header so it's never silently missed.
+function ClinicVerificationRequestsSection() {
   const [requests, setRequests] = useState([])
   const [loading, setLoading] = useState(true)
+  const [collapsed, setCollapsed] = useState(true)
   const [filter, setFilter] = useState('open')
   const [workingId, setWorkingId] = useState(null)
   const [loginOverride, setLoginOverride] = useState({})
@@ -2332,9 +2353,15 @@ function ClinicVerificationRequestsTab() {
   // which button shows (Mark contacted vs. Approve) still track exactly
   // where each request is.
   const filtered = filter==='all' ? requests : filter==='open' ? requests.filter(r=>r.status==='pending'||r.status==='contacted') : requests.filter(r=>r.status===filter)
+  const openCount = requests.filter(r=>r.status==='pending'||r.status==='contacted').length
 
   return (
-    <div>
+    <div style={{marginBottom:'20px'}}>
+      <div onClick={()=>setCollapsed(v=>!v)} style={{display:'flex',alignItems:'center',gap:'8px',cursor:'pointer',marginBottom: collapsed?0:'12px'}}>
+        <div style={{fontSize:'13px',fontWeight:600}}>{collapsed?'▸':'▾'} Clinic verification requests</div>
+        {openCount>0&&<span style={{minWidth:'16px',height:'16px',padding:'0 5px',borderRadius:'8px',background:C.red,color:'#fff',fontSize:'10px',fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>{openCount}</span>}
+      </div>
+      {!collapsed&&<>
       <div style={{fontSize:'12px',color:C.textSub,marginBottom:'16px',lineHeight:1.5}}>
         Clinics whose ORPHF/BRN didn't match either imported registry - look the clinic up independently (Google, its booking page) and call the number found THERE, not the phone field below. Mark contacted once you've made that call - approving is only available after that.
       </div>
@@ -2372,6 +2399,7 @@ function ClinicVerificationRequestsTab() {
           </> : null}
         </div>
       ))}
+      </>}
     </div>
   )
 }
@@ -2403,6 +2431,18 @@ function ClinicsTab() {
   const [renewError, setRenewError] = useState(null)
   const [historyOpenId, setHistoryOpenId] = useState(null)
   const [historyEntries, setHistoryEntries] = useState({})
+  // Real question you asked: "unchecked" on its own doesn't say what
+  // wasn't checked or why - it's verify_clinic_credentials.js's
+  // overall_status, which is only ever computed when a BR number or
+  // ORPHF code was actually given at signup (clinic-signup.jsx/this tab's
+  // own handleSubmit); 'unchecked' specifically means neither was - never
+  // attempted, not attempted-and-failed (that's 'unverified' below).
+  function verificationStatusLabel(status) {
+    if (status === 'verified') return '✓ BR/ORPHF matched a real registry'
+    if (status === 'partial') return '◇ Only one of BR/ORPHF matched - check the other'
+    if (status === 'unverified') return '✗ BR/ORPHF given but didn\'t match either registry'
+    return 'Not checked - no BR/ORPHF number was given at signup'
+  }
   async function loadHistory(clinic) {
     if (historyOpenId === clinic.id) { setHistoryOpenId(null); return }
     setHistoryOpenId(clinic.id)
@@ -2684,6 +2724,14 @@ function ClinicsTab() {
         file_path: clinic.contract_file_path, start_date: clinic.contract_start_date, end_date: clinic.contract_expiry_date,
         verified_by: clinic.contract_verified_by, verified_at: clinic.contract_verified_at,
       })
+      // Real bug you caught: Contract history was cached forever once
+      // opened once (loadHistory's own `if (historyEntries[clinic.id])
+      // return`), so a renewal archived here never showed up if you'd
+      // already looked at this clinic's history earlier in the session -
+      // looked like renewing "doesn't add new contracts to the list."
+      // Dropping the cached entry means the next open refetches instead
+      // of reusing it.
+      setHistoryEntries(prev => { const next = { ...prev }; delete next[clinic.id]; return next })
     }
     await supabase.from('institutions').update({
       contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10),
@@ -2706,6 +2754,8 @@ function ClinicsTab() {
     <div>
       <div style={{fontSize:'13px',color:C.textSub,marginBottom:'16px'}}>Onboard a clinic on their behalf - same real flow as clinic-signup.jsx (real institution, real staff login, same BR/ORPHF check), for when it happens over a call instead of them using the link themselves. Onboarding here means a real contract, not self-serve - set a contract expiry date and this flags it for renewal as it approaches. No auto-email exists yet, so a flagged contract is your cue to send the new one yourself, tracked here once you do.</div>
 
+      <ClinicVerificationRequestsSection/>
+
       {result&&!result.error&&<div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'10px',padding:'14px',marginBottom:'16px'}}>
         <div style={{fontSize:'13px',fontWeight:600,color:C.green,marginBottom:'6px'}}>✓ Clinic created{result.verified?' - registration matched a real registry':' - registration not matched, can be updated later'}</div>
         <div style={{fontSize:'12px',color:C.textSub}}>Medsa ID: <strong>{result.medsaId}</strong> · Temp password: <strong>{result.tempPassword}</strong></div>
@@ -2727,7 +2777,7 @@ function ClinicsTab() {
             <div style={{fontSize:'14px',fontWeight:600}}>{inst.name}</div>
             <div style={{fontSize:'12px',color:C.textSub}}>{inst.created_by_name} · {inst.created_by_email}</div>
             <div style={{fontSize:'12px',color:C.textSub}}>{inst.address||'No address on file'}{inst.phone?` · ${inst.phone}`:''}</div>
-            <div style={{fontSize:'11px',marginTop:'4px',color:inst.verification_status==='verified'?C.green:C.amber}}>{inst.verification_status==='verified'?'✓ BR/ORPHF matched a real registry':inst.verification_status||'Unchecked'}</div>
+            <div style={{fontSize:'11px',marginTop:'4px',color:inst.verification_status==='verified'?C.green:C.amber}}>{verificationStatusLabel(inst.verification_status)}</div>
             {clinics.some(c=>c.id!==inst.id&&c.name.trim().toLowerCase()===inst.name.trim().toLowerCase())&&
               <div style={{fontSize:'11px',marginTop:'4px',color:C.amber}}>⚠ Another clinic already named "{inst.name}" exists - the sign-in screen can't tell them apart, so double check this isn't a duplicate before approving.</div>}
             {expandedSignupId===inst.id ? (
@@ -2816,7 +2866,7 @@ function ClinicsTab() {
           <div key={c.id} style={{background:C.cream,border:`0.5px solid ${expiringSoon?C.amber:C.border}`,borderRadius:'12px',padding:'14px 16px',marginBottom:'10px'}}>
             <div style={{fontSize:'14px',fontWeight:600}}>{c.name}</div>
             <div style={{fontSize:'12px',color:C.textSub}}>{c.address||'No address on file'}{c.phone?` · ${c.phone}`:''}</div>
-            <div style={{fontSize:'11px',marginTop:'4px',color:c.verification_status==='verified'?C.green:C.amber}}>{c.verification_status==='verified'?'✓ Verified':c.verification_status||'Unchecked'}</div>
+            <div style={{fontSize:'11px',marginTop:'4px',color:c.verification_status==='verified'?C.green:C.amber}}>{verificationStatusLabel(c.verification_status)}</div>
             {c.contract_expiry_date
               ? <div style={{fontSize:'11px',marginTop:'2px',color:expiringSoon?C.amber:C.textMuted,fontWeight:expiringSoon?600:400}}>{expiringSoon?`⚠ Contract expires in ${daysLeft} day${daysLeft===1?'':'s'} - send a new one`:`Contract until ${c.contract_expiry_date}`}</div>
               : <div style={{fontSize:'11px',marginTop:'2px',color:C.amber}}>⚠ No contract expiry on file</div>}
