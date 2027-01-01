@@ -22,13 +22,20 @@ export default async function handler(req, res) {
   if (!confirmedByName?.trim()) return res.status(400).json({ status: 'ERROR', message: "Enter who at your company confirmed this - it's kept on the audit record." })
 
   const { data: policy } = await supabase.from('agent_policies')
-    .select('id, institution_id, status, plan_name, inquiry_id, contract_ready_at, patient_signed_at, renewal_terms_confirmed_at')
+    .select('id, institution_id, status, plan_name, inquiry_id, contract_ready_at, patient_signed_at, renewal_terms_confirmed_at, renewal_underwriter_status, insurance_plans(renewal_requires_underwriter_review)')
     .eq('id', policyId).maybeSingle()
   if (!policy) return res.status(404).json({ status: 'ERROR', message: 'Policy not found.' })
   if (policy.institution_id !== institutionId) return res.status(403).json({ status: 'ERROR', message: "This isn't one of your company's policies." })
   if (policy.status !== 'renewal_in_progress') return res.status(400).json({ status: 'ERROR', message: 'This policy is not mid-renewal.' })
   if (!policy.patient_signed_at) return res.status(400).json({ status: 'ERROR', message: 'The patient has not signed the new contract yet.' })
   if (!policy.renewal_terms_confirmed_at) return res.status(400).json({ status: 'ERROR', message: "The agent hasn't sent the final renewal terms yet." })
+  // Item 5, per your call: a plan that requires underwriter review on
+  // renewal can't be confirmed until that review is actually approved -
+  // same "can't skip a real step" reasoning as the partnership
+  // checkpoints gating approve_insurer.js.
+  if (policy.insurance_plans?.renewal_requires_underwriter_review && policy.renewal_underwriter_status !== 'approved') {
+    return res.status(400).json({ status: 'ERROR', message: 'This plan requires underwriter review on renewal - not approved yet.' })
+  }
 
   const nowIso = new Date().toISOString()
   // Same atomic conditional-update guard as every other decision in this app.

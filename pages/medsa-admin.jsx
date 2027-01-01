@@ -154,10 +154,33 @@ function PartnerChecklist({ entity, entityType, onChanged }) {
   const [busy, setBusy] = useState(null)
   const [showContractForm, setShowContractForm] = useState(false)
   const [signerName, setSignerName] = useState('')
+  const [contractFile, setContractFile] = useState(null)
   const [showPaymentForm, setShowPaymentForm] = useState(false)
   const [paymentNote, setPaymentNote] = useState('')
+  const [paymentFile, setPaymentFile] = useState(null)
   const [apiKeyResult, setApiKeyResult] = useState(null)
+  const [usage, setUsage] = useState(null)
   const [error, setError] = useState(null)
+
+  // Real answer to "it's just a click, is that really enough" - this is
+  // only ever a credential being issued, not proof anyone is actually
+  // using it. api_usage_log (lib/apiAuth.js's logApiUsage) records every
+  // real call, so once a key exists, show whether it's ever actually
+  // been called rather than leaving "API key issued" looking like "done."
+  useEffect(() => {
+    if (!entity.integration_configured_at || !entity.api_client_id) { setUsage(null); return }
+    fetch('/api/admin/get_api_usage', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ apiClientId: entity.api_client_id }),
+    }).then(r=>r.json()).then(data => { if (data.status==='OK') setUsage(data) }).catch(()=>{})
+  }, [entity.integration_configured_at, entity.api_client_id])
+
+  async function uploadDoc(file, prefix) {
+    const path = `${prefix}/${entity.id}-${Date.now()}-${file.name}`
+    const { error: upErr } = await supabase.storage.from('partner-contracts').upload(path, file)
+    if (upErr) throw new Error(upErr.message)
+    return path
+  }
 
   async function runCheckpoint(checkpoint, extra) {
     setBusy(checkpoint)
@@ -170,8 +193,26 @@ function PartnerChecklist({ entity, entityType, onChanged }) {
     setBusy(null)
     if (data.status !== 'OK') { setError(data.message); return }
     if (checkpoint === 'integration') setApiKeyResult(data.apiKey)
-    setShowContractForm(false); setShowPaymentForm(false); setSignerName(''); setPaymentNote('')
+    setShowContractForm(false); setShowPaymentForm(false); setSignerName(''); setPaymentNote(''); setContractFile(null); setPaymentFile(null)
     onChanged()
+  }
+
+  async function confirmContract() {
+    if (!signerName.trim() || !contractFile) return
+    setBusy('contract'); setError(null)
+    try {
+      const docPath = await uploadDoc(contractFile, 'partner_checkpoints')
+      await runCheckpoint('contract', { signedByName: signerName, docPath })
+    } catch (e) { setBusy(null); setError(e.message) }
+  }
+
+  async function confirmPayment() {
+    if (!paymentNote.trim() || !paymentFile) return
+    setBusy('payment'); setError(null)
+    try {
+      const docPath = await uploadDoc(paymentFile, 'partner_checkpoints')
+      await runCheckpoint('payment', { note: paymentNote, docPath })
+    } catch (e) { setBusy(null); setError(e.message) }
   }
 
   const steps = [
@@ -192,18 +233,30 @@ function PartnerChecklist({ entity, entityType, onChanged }) {
             {!s.done && s.key==='payment' && !showPaymentForm && <button onClick={()=>setShowPaymentForm(true)} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>Confirm</button>}
           </div>
           {s.done && s.note && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{s.note}</div>}
+          {s.done && s.key==='contract' && entity.contract_doc_url && <div onClick={()=>supabase.storage.from('partner-contracts').createSignedUrl(entity.contract_doc_url,300).then(({data})=>data?.signedUrl&&window.open(data.signedUrl,'_blank'))} style={{fontSize:'11px',color:C.green,cursor:'pointer',marginTop:'2px'}}>View uploaded document</div>}
+          {s.done && s.key==='payment' && entity.payment_doc_url && <div onClick={()=>supabase.storage.from('partner-contracts').createSignedUrl(entity.payment_doc_url,300).then(({data})=>data?.signedUrl&&window.open(data.signedUrl,'_blank'))} style={{fontSize:'11px',color:C.green,cursor:'pointer',marginTop:'2px'}}>View uploaded document</div>}
+          {s.done && s.key==='integration' && <div style={{fontSize:'11px',color:usage?.callCount?C.green:C.amber,marginTop:'2px'}}>{usage==null?'Checking real usage…':usage.callCount?`Actually used - ${usage.callCount} call${usage.callCount===1?'':'s'}, last ${new Date(usage.lastCall.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}`:'⚠ Key issued but never actually called yet - not really connected until it is'}</div>}
         </div>
       ))}
 
-      {showContractForm && <div style={{display:'flex',gap:'6px',marginTop:'6px'}}>
-        <input value={signerName} onChange={e=>setSignerName(e.target.value)} placeholder="Full name of signatory" style={{flex:1,padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'6px'}}/>
-        <button onClick={()=>runCheckpoint('contract',{signedByName:signerName})} disabled={!signerName.trim()||busy==='contract'} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>{busy==='contract'?'Saving…':'Confirm'}</button>
+      {showContractForm && <div style={{marginTop:'6px'}}>
+        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Date, the signed document itself, and who signed it.</div>
+        <input value={signerName} onChange={e=>setSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'6px',marginBottom:'6px',boxSizing:'border-box'}}/>
+        <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'6px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+          {contractFile?.name || 'Upload signed contract (required)'}
+          <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setContractFile(e.target.files?.[0]||null)}/>
+        </label>
+        <button onClick={confirmContract} disabled={!signerName.trim()||!contractFile||busy==='contract'} style={{width:'100%',padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>{busy==='contract'?'Saving…':'Confirm'}</button>
       </div>}
-      {showPaymentForm && <div style={{display:'flex',gap:'6px',marginTop:'6px'}}>
-        <input value={paymentNote} onChange={e=>setPaymentNote(e.target.value)} placeholder="e.g. Invoiced monthly, net 30" style={{flex:1,padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'6px'}}/>
-        <button onClick={()=>runCheckpoint('payment',{note:paymentNote})} disabled={!paymentNote.trim()||busy==='payment'} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>{busy==='payment'?'Saving…':'Confirm'}</button>
+      {showPaymentForm && <div style={{marginTop:'6px'}}>
+        <input value={paymentNote} onChange={e=>setPaymentNote(e.target.value)} placeholder="e.g. Invoiced monthly, net 30" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'6px',marginBottom:'6px',boxSizing:'border-box'}}/>
+        <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'6px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+          {paymentFile?.name || 'Upload payment terms document (required)'}
+          <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setPaymentFile(e.target.files?.[0]||null)}/>
+        </label>
+        <button onClick={confirmPayment} disabled={!paymentNote.trim()||!paymentFile||busy==='payment'} style={{width:'100%',padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>{busy==='payment'?'Saving…':'Confirm'}</button>
       </div>}
-      {apiKeyResult && <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px',marginTop:'8px',fontSize:'11px',wordBreak:'break-all'}}>API key: <strong>{apiKeyResult}</strong><div style={{color:C.textMuted,marginTop:'4px'}}>Only shown once - relay to their technical team now.</div></div>}
+      {apiKeyResult && <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px',marginTop:'8px',fontSize:'11px',wordBreak:'break-all'}}>API key: <strong>{apiKeyResult}</strong><div style={{color:C.textMuted,marginTop:'4px'}}>Only shown once - relay to their technical team now. This just issues the credential; it isn't really "connected" until their system actually calls it (see below once they have).</div></div>}
       {error && <div style={{fontSize:'11px',color:C.red,marginTop:'6px'}}>{error}</div>}
     </div>
   )
@@ -801,6 +854,8 @@ function PartnersTab() {
   const [managingPlansFor, setManagingPlansFor] = useState(null)
   const [renewingId, setRenewingId] = useState(null)
   const [renewDate, setRenewDate] = useState('')
+  const [renewSignerName, setRenewSignerName] = useState('')
+  const [renewError, setRenewError] = useState(null)
   const [historyOpenId, setHistoryOpenId] = useState(null)
   const [historyEntries, setHistoryEntries] = useState({})
   async function viewInsurerContract(path) {
@@ -843,13 +898,20 @@ function PartnersTab() {
   const [uploadError, setUploadError] = useState(null)
 
   async function load() {
-    setLoading(true)
+    // Real bug found live-testing: this unconditionally flipped loading
+    // back to true on every refresh, including the one fired right after
+    // confirming a checkpoint/renewal - the whole card list (and whatever
+    // form was open) unmounted and remounted a beat later, reading as a
+    // jarring blink. Only the very first load should show the full
+    // "Loading…" placeholder; a refresh after an action should update
+    // the list in place.
+    if (companies.length === 0) setLoading(true)
     // Explicit column list, not '*' - insurance_companies now locks down
     // password_hash and verification_api_key from anon the same way
     // institutions.mims_api_key is locked down (see the migration that
     // added policy verification); naming even one ungranted column fails
     // the whole select, and '*' would ask for both.
-    const { data } = await supabase.from('insurance_companies').select('id, name, contact_name, contact_email, contact_phone, status, onboarded_by, created_at, contract_start_date, contract_expiry_date, contract_doc_url, relationship_type, self_serve, medsa_id, institution_ref_id, contract_signed_at, contract_signed_by, integration_configured_at, api_client_id, payment_confirmed_at, payment_note, verification_mode, verification_api_url, roster_updated_at, referral_fee_rate_pct, subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end, stripe_connect_status, stripe_payments_enabled, subscription_payment_method, stripe_subscription_id').order('created_at',{ascending:false})
+    const { data } = await supabase.from('insurance_companies').select('id, name, contact_name, contact_email, contact_phone, status, onboarded_by, created_at, contract_start_date, contract_expiry_date, contract_doc_url, relationship_type, self_serve, medsa_id, institution_ref_id, contract_signed_at, contract_signed_by, integration_configured_at, api_client_id, payment_confirmed_at, payment_note, payment_doc_url, verification_mode, verification_api_url, roster_updated_at, referral_fee_rate_pct, subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end, stripe_payments_enabled, subscription_payment_method, stripe_subscription_id').order('created_at',{ascending:false})
     // New-inquiry counts per company, surfaced right here rather than
     // only visible after drilling into "Manage plans" - that's where
     // "Inquire about plan" on the patient side actually lands, and it
@@ -1060,7 +1122,13 @@ function PartnersTab() {
   }
 
   async function handleRenew(company) {
+    // Same gate as every contract-touching flow now, per your call: set
+    // expiry date -> upload the actual new contract -> name of signatory
+    // -> save. A renewal with no new document attached was never really
+    // renewed, just a date typed in with nothing behind it.
     if (!renewDate) return
+    if (!contractDocUrl) { setRenewError('Upload the new signed contract before saving.'); return }
+    if (!renewSignerName.trim()) { setRenewError('Enter the full name of who signed this renewal.'); return }
     // Archive the period being replaced before overwriting it, so a past
     // contract's file/dates are never just lost - see "Contract history"
     // below.
@@ -1073,9 +1141,9 @@ function PartnersTab() {
     }
     await supabase.from('insurance_companies').update({
       contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10),
-      ...(contractDocUrl ? { contract_doc_url: contractDocUrl } : {}),
+      contract_doc_url: contractDocUrl, contract_signed_by: renewSignerName.trim(), contract_signed_at: new Date().toISOString(),
     }).eq('id', company.id)
-    setRenewingId(null); setRenewDate(''); setContractDocUrl(null); setContractDocName(null)
+    setRenewingId(null); setRenewDate(''); setContractDocUrl(null); setContractDocName(null); setRenewSignerName(''); setRenewError(null)
     load()
   }
 
@@ -1233,25 +1301,22 @@ function PartnersTab() {
             {subscriptionCheckoutUrl?.id===c.id&&subscriptionCheckoutUrl.error&&
               <div style={{marginTop:'6px',fontSize:'11px',color:C.red}}>{subscriptionCheckoutUrl.error}</div>}
           </div>}
-          <div style={{display:'flex',alignItems:'center',gap:'6px',marginBottom:'8px',flexWrap:'wrap'}}>
-            <div style={{fontSize:'11px',color:C.textSub,flexShrink:0}}>Stripe Connect account:</div>
-            <span style={{fontSize:'10px',padding:'2px 8px',borderRadius:'20px',fontWeight:600,background:c.stripe_connect_status==='active'?C.greenLight:C.card,color:c.stripe_connect_status==='active'?C.green:C.textMuted}}>
-              {c.stripe_connect_status==='active'?'Connected':c.stripe_connect_status==='onboarding'?'Onboarding started':'Not connected'}
-            </span>
-            <div style={{fontSize:'10px',color:C.textMuted}}>insurer connects it themselves (Payments tab); self-serve checkout is then a per-plan toggle in their Plan Manager</div>
-          </div>
           {renewingId===c.id
             ? <div style={{marginBottom:'8px'}}>
-                <div style={{display:'flex',gap:'6px',marginBottom:'8px'}}>
-                  <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{flex:1,padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
-                  <button onClick={()=>handleRenew(c)} disabled={!renewDate} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
-                </div>
-                <label style={{display:'block',width:'100%',padding:'10px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'12px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box'}}>
-                  {contractDocName || (c.contract_doc_url ? 'Replace signed contract' : 'Upload signed contract (optional)')}
+                <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Same as onboarding: new expiry date, the new signed contract itself, and who signed it - all three, every renewal.</div>
+                <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+                <label style={{display:'block',width:'100%',padding:'10px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'12px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+                  {contractDocName || 'Upload new signed contract (required)'}
                   <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>e.target.files[0]&&handleContractUpload(e.target.files[0])}/>
                 </label>
-                {uploading&&<div style={{fontSize:'11px',color:C.textMuted,marginTop:'6px'}}>Uploading…</div>}
-                {uploadError&&<div style={{fontSize:'11px',color:C.red,marginTop:'6px'}}>Upload failed: {uploadError}</div>}
+                <input value={renewSignerName} onChange={e=>setRenewSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+                {uploading&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Uploading…</div>}
+                {uploadError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>Upload failed: {uploadError}</div>}
+                {renewError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{renewError}</div>}
+                <div style={{display:'flex',gap:'6px'}}>
+                  <button onClick={()=>{setRenewingId(null);setRenewDate('');setContractDocUrl(null);setContractDocName(null);setRenewSignerName('');setRenewError(null)}} style={{padding:'8px 12px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                  <button onClick={()=>handleRenew(c)} disabled={!renewDate||!contractDocUrl||!renewSignerName.trim()} style={{flex:1,padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
+                </div>
               </div>
             : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date, or upload a contract</button>}
           <div style={{display:'flex',gap:'8px',marginBottom:'6px'}}>
@@ -1754,19 +1819,22 @@ function ScanDomainsTab() {
   const [renewingId, setRenewingId] = useState(null)
   const [renewDate, setRenewDate] = useState('')
   const [renewContractFile, setRenewContractFile] = useState(null)
+  const [renewSignerName, setRenewSignerName] = useState('')
   const [renewing, setRenewing] = useState(false)
   const [renewError, setRenewError] = useState(null)
   const [historyOpenId, setHistoryOpenId] = useState(null)
   const [historyEntries, setHistoryEntries] = useState({})
   async function handleRenewScanDomain(d) {
+    // Same gate as every contract-touching flow now, per your call: date
+    // -> new signed contract -> name of signatory -> save. A typed date
+    // with no new document behind it was never really a renewal.
     if (!renewDate) return
+    if (!renewContractFile) { setRenewError('Upload the new signed contract before saving.'); return }
+    if (!renewSignerName.trim()) { setRenewError('Enter the full name of who signed this renewal.'); return }
     setRenewing(true); setRenewError(null)
-    let newPath = null
-    if (renewContractFile) {
-      newPath = `institution_requests/${d.id}-${Date.now()}-${renewContractFile.name}`
-      const { error: upErr } = await supabase.storage.from('partner-contracts').upload(newPath, renewContractFile)
-      if (upErr) { setRenewing(false); setRenewError(upErr.message); return }
-    }
+    const newPath = `institution_requests/${d.id}-${Date.now()}-${renewContractFile.name}`
+    const { error: upErr } = await supabase.storage.from('partner-contracts').upload(newPath, renewContractFile)
+    if (upErr) { setRenewing(false); setRenewError(upErr.message); return }
     // Archive the period being replaced before overwriting it - see
     // "Contract history" below.
     if (d.contract_expiry_date || d.contract_file_path) {
@@ -1778,9 +1846,9 @@ function ScanDomainsTab() {
     }
     await supabase.from('contracted_scan_domains').update({
       contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10),
-      ...(newPath ? { contract_file_path: newPath } : {}),
+      contract_file_path: newPath, contract_verified_by: renewSignerName.trim(), contract_verified_at: new Date().toISOString(),
     }).eq('id', d.id)
-    setRenewing(false); setRenewingId(null); setRenewDate(''); setRenewContractFile(null)
+    setRenewing(false); setRenewingId(null); setRenewDate(''); setRenewContractFile(null); setRenewSignerName(''); setRenewError(null)
     load()
   }
   async function loadHistory(d) {
@@ -1792,7 +1860,10 @@ function ScanDomainsTab() {
   }
 
   async function load() {
-    setLoading(true)
+    // Same blink fix as PartnersTab.load - only show the full "Loading…"
+    // placeholder on the very first load, not on the refresh fired right
+    // after approving a request or saving a renewal.
+    if (domains.length === 0) setLoading(true)
     const [{ data: d }, { data: a }] = await Promise.all([
       supabase.from('contracted_scan_domains').select('*').order('created_at',{ascending:false}),
       supabase.from('institution_accounts').select('id, contracted_scan_domain_id, login_identifier, must_reset_password, status'),
@@ -1942,16 +2013,18 @@ function ScanDomainsTab() {
 
             {renewingId===d.id ? (
               <div style={{marginTop:'8px',background:C.beige,borderRadius:'8px',padding:'10px 12px'}}>
-                <div style={{display:'flex',gap:'6px',marginBottom:'6px'}}>
-                  <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{flex:1,padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
-                  <button onClick={()=>handleRenewScanDomain(d)} disabled={renewing||!renewDate} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{renewing?'Saving…':'Save'}</button>
-                  <button onClick={()=>{setRenewingId(null);setRenewDate('');setRenewContractFile(null);setRenewError(null)}} style={{padding:'8px 12px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
-                </div>
-                <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box'}}>
-                  {renewContractFile?.name || 'Replace signed contract (optional)'}
+                <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>New expiry date, the new signed contract itself, and who signed it - all three, every renewal.</div>
+                <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+                <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+                  {renewContractFile?.name || 'Upload new signed contract (required)'}
                   <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setRenewContractFile(e.target.files?.[0]||null)}/>
                 </label>
-                {renewError&&<div style={{fontSize:'11px',color:C.red,marginTop:'6px'}}>{renewError}</div>}
+                <input value={renewSignerName} onChange={e=>setRenewSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+                {renewError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{renewError}</div>}
+                <div style={{display:'flex',gap:'6px'}}>
+                  <button onClick={()=>{setRenewingId(null);setRenewDate('');setRenewContractFile(null);setRenewSignerName('');setRenewError(null)}} style={{padding:'8px 12px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                  <button onClick={()=>handleRenewScanDomain(d)} disabled={renewing||!renewDate||!renewContractFile||!renewSignerName.trim()} style={{flex:1,padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{renewing?'Saving…':'Save'}</button>
+                </div>
               </div>
             ) : (
               <button onClick={()=>{setRenewingId(d.id);setRenewDate(d.contract_expiry_date||'')}} style={{width:'100%',marginTop:'8px',padding:'8px',background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date, or upload a contract</button>
@@ -2291,6 +2364,9 @@ function ClinicsTab() {
   }
   const [renewingId, setRenewingId] = useState(null)
   const [renewDate, setRenewDate] = useState('')
+  const [renewContractFile, setRenewContractFile] = useState(null)
+  const [renewSignerName, setRenewSignerName] = useState('')
+  const [renewError, setRenewError] = useState(null)
   const [historyOpenId, setHistoryOpenId] = useState(null)
   const [historyEntries, setHistoryEntries] = useState({})
   async function loadHistory(clinic) {
@@ -2482,12 +2558,15 @@ function ClinicsTab() {
   }
 
   async function load() {
-    setLoading(true)
+    // Same blink fix as PartnersTab.load - only show the full "Loading…"
+    // placeholder on the very first load, not on the refresh fired right
+    // after a renewal or signup approval.
+    if (clinics.length === 0) setLoading(true)
     // Named columns, not '*' - institutions.mims_api_key is a real
     // credential (locked down the same way staff_credentials' password
     // columns are) and a wildcard select fails outright the moment any
     // selected column, wildcard included, isn't granted to anon.
-    const { data } = await supabase.from('institutions').select('id,name,type,address,district,phone,email,medsa_partner,active,created_at,institution_type,name_tc,onboarding_status,created_by_name,created_by_email,medicine_type,business_registration_number,orphf_code,verification_status,contract_start_date,contract_expiry_date,contract_file_path,contract_verified_by,government_schemes,mims_connected_at,mims_connected_by').order('created_at',{ascending:false}).limit(50)
+    const { data } = await supabase.from('institutions').select('id,name,type,address,district,phone,email,medsa_partner,active,created_at,institution_type,name_tc,onboarding_status,created_by_name,created_by_email,medicine_type,business_registration_number,orphf_code,verification_status,contract_start_date,contract_expiry_date,contract_file_path,contract_verified_by,contract_verified_at,government_schemes,mims_connected_at,mims_connected_by').order('created_at',{ascending:false}).limit(50)
     setClinics(data||[])
     setLoading(false)
   }
@@ -2555,18 +2634,32 @@ function ClinicsTab() {
   }
 
   async function handleRenew(clinic) {
+    // Same gate as every contract-touching flow now, per your call: date
+    // -> new signed contract -> name of signatory -> save.
     if (!renewDate) return
+    if (!renewContractFile) { setRenewError('Upload the new signed contract before saving.'); return }
+    if (!renewSignerName.trim()) { setRenewError('Enter the full name of who signed this renewal.'); return }
+    const path = `clinic_requests/${clinic.id}-${Date.now()}-${renewContractFile.name}`
+    const { error: upErr } = await supabase.storage.from('partner-contracts').upload(path, renewContractFile)
+    if (upErr) { setRenewError(upErr.message); return }
     // Archive the period being replaced before overwriting it - see
     // "Contract history" below.
-    if (clinic.contract_expiry_date) {
+    if (clinic.contract_expiry_date || clinic.contract_file_path) {
       await supabase.from('contract_renewals').insert({
         partner_type: 'clinic', partner_id: clinic.id,
-        start_date: clinic.contract_start_date, end_date: clinic.contract_expiry_date,
+        file_path: clinic.contract_file_path, start_date: clinic.contract_start_date, end_date: clinic.contract_expiry_date,
+        verified_by: clinic.contract_verified_by, verified_at: clinic.contract_verified_at,
       })
     }
-    await supabase.from('institutions').update({ contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10) }).eq('id', clinic.id)
+    await supabase.from('institutions').update({
+      contract_expiry_date: renewDate, contract_start_date: new Date().toISOString().slice(0,10),
+      contract_file_path: path, contract_verified_by: renewSignerName.trim(), contract_verified_at: new Date().toISOString(),
+    }).eq('id', clinic.id)
     setRenewingId(null)
     setRenewDate('')
+    setRenewContractFile(null)
+    setRenewSignerName('')
+    setRenewError(null)
     load()
   }
 
@@ -2698,11 +2791,21 @@ function ClinicsTab() {
               {c.contract_verified_by&&<span style={{color:C.textMuted}}> · verified by {c.contract_verified_by}</span>}
             </div>}
             {renewingId===c.id
-              ? <div style={{marginTop:'8px',display:'flex',gap:'6px'}}>
-                  <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{flex:1,padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
-                  <button onClick={()=>handleRenew(c)} disabled={!renewDate} style={{padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
+              ? <div style={{marginTop:'8px',background:C.beige,borderRadius:'8px',padding:'10px 12px'}}>
+                  <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>New expiry date, the new signed contract itself, and who signed it - all three, every renewal.</div>
+                  <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+                  <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+                    {renewContractFile?.name || 'Upload new signed contract (required)'}
+                    <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setRenewContractFile(e.target.files?.[0]||null)}/>
+                  </label>
+                  <input value={renewSignerName} onChange={e=>setRenewSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+                  {renewError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{renewError}</div>}
+                  <div style={{display:'flex',gap:'6px'}}>
+                    <button onClick={()=>{setRenewingId(null);setRenewDate('');setRenewContractFile(null);setRenewSignerName('');setRenewError(null)}} style={{padding:'8px 12px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                    <button onClick={()=>handleRenew(c)} disabled={!renewDate||!renewContractFile||!renewSignerName.trim()} style={{flex:1,padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
+                  </div>
                 </div>
-              : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginTop:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date</button>}
+              : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginTop:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date, or upload a contract</button>}
             <div style={{display:'flex',gap:'6px',marginTop:'8px'}}>
               <button onClick={()=>handleToggleStaff(c.id)} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{expandedStaffId===c.id?'Hide staff':'View staff'}</button>
               <button onClick={()=>openAddStaff(c.id)} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{addStaffId===c.id?'Cancel add':'+ Add staff'}</button>

@@ -29,6 +29,11 @@ export default async function handler(req, res) {
   if (!pending.contract_signed_at) missing.push('signed contract')
   if (!pending.integration_configured_at) missing.push('API integration')
   if (!pending.payment_confirmed_at) missing.push('payment terms')
+  // Per your call: no subscription price set means there's nothing to
+  // actually bill them for platform access, so activation shouldn't be
+  // possible yet either - same "can't skip a real step" reasoning as the
+  // 3 checkpoints above.
+  if (!pending.subscription_fee_hkd_monthly) missing.push('subscription price')
   if (missing.length) return res.status(400).json({ status: 'ERROR', message: `Cannot activate yet - still missing: ${missing.join(', ')}.` })
 
   const { data: company, error: updErr } = await supabase.from('insurance_companies')

@@ -53,6 +53,13 @@ export default async function handler(req, res) {
   // so this scopes to every company whose institution_ref_id matched
   // above - not just the one name-matched list.
   let pendingPolicies = []
+  // Item 5, per your call: a renewal on a plan flagged
+  // renewal_requires_underwriter_review waits in this same queue, on its
+  // own renewal_underwriter_status - a separate bucket from
+  // pendingPolicies (new-application sign-off) since it's a different
+  // real decision on an already-active policy, not its original
+  // underwriting.
+  let pendingRenewals = []
   if (companyNames.length > 0) {
     const { data: instRows } = await supabase.from('insurance_companies').select('institution_ref_id').in('name', companyNames)
     const institutionIds = (instRows || []).map(r => r.institution_ref_id).filter(Boolean)
@@ -62,8 +69,14 @@ export default async function handler(req, res) {
         .eq('underwriter_status', 'pending').not('underwriter_submitted_at', 'is', null).in('institution_id', institutionIds)
         .order('underwriter_submitted_at', { ascending: true })
       pendingPolicies = policies || []
+
+      const { data: renewals } = await supabase.from('agent_policies')
+        .select('id, patient_name, plan_name, premium, policy_number, renewal_date, renewal_underwriter_submitted_at, contract_file_path, agents(full_name)')
+        .eq('renewal_underwriter_status', 'pending').not('renewal_underwriter_submitted_at', 'is', null).in('institution_id', institutionIds)
+        .order('renewal_underwriter_submitted_at', { ascending: true })
+      pendingRenewals = renewals || []
     }
   }
 
-  return res.status(200).json({ status: 'OK', flagged, cleanSignoff, pendingPolicies })
+  return res.status(200).json({ status: 'OK', flagged, cleanSignoff, pendingPolicies, pendingRenewals })
 }

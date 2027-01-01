@@ -22,10 +22,14 @@ export default async function handler(req, res) {
   if (findErr || !entity) return res.status(404).json({ status: 'ERROR', message: 'Partner not found.' })
 
   if (checkpoint === 'contract') {
-    const { signedByName } = req.body || {}
+    // Per your call: a typed name alone used to be enough to mark this
+    // done - now the same "date -> document -> signatory name -> saved"
+    // gate as every other contract flow (renewals included).
+    const { signedByName, docPath } = req.body || {}
     if (!signedByName?.trim()) return res.status(400).json({ status: 'ERROR', message: 'signedByName is required.' })
+    if (!docPath) return res.status(400).json({ status: 'ERROR', message: 'Upload the signed contract before confirming.' })
     const { error } = await supabase.from(table).update({
-      contract_signed_at: new Date().toISOString(), contract_signed_by: signedByName.trim(),
+      contract_signed_at: new Date().toISOString(), contract_signed_by: signedByName.trim(), contract_doc_url: docPath,
     }).eq('id', id)
     if (error) return res.status(500).json({ status: 'ERROR', message: error.message })
     return res.status(200).json({ status: 'OK' })
@@ -60,10 +64,15 @@ export default async function handler(req, res) {
   }
 
   if (checkpoint === 'payment') {
-    const { note } = req.body || {}
+    // Same hardening as the contract checkpoint above - a typed note was
+    // never real proof that payment terms were actually agreed in
+    // writing. Now requires the real document (signed terms, an invoice
+    // schedule, whatever they actually exchanged) alongside the note.
+    const { note, docPath } = req.body || {}
     if (!note?.trim()) return res.status(400).json({ status: 'ERROR', message: 'note is required.' })
+    if (!docPath) return res.status(400).json({ status: 'ERROR', message: 'Upload the payment terms document before confirming.' })
     const { error } = await supabase.from(table).update({
-      payment_confirmed_at: new Date().toISOString(), payment_note: note.trim(),
+      payment_confirmed_at: new Date().toISOString(), payment_note: note.trim(), payment_doc_url: docPath,
     }).eq('id', id)
     if (error) return res.status(500).json({ status: 'ERROR', message: error.message })
     return res.status(200).json({ status: 'OK' })

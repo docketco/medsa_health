@@ -1640,10 +1640,22 @@ function ClaimInquiriesScreen({ agent, inquiries, onStatusChange }) {
 // ── RENEWALS ──────────────────────────────────────────────────────────────
 // ── RENEW POLICY MODAL ────────────────────────────────────────────────────
 function RenewPolicyModal({ policy, onClose, onRenewed }) {
+  // Item 5, per your call: a plan can require underwriter review on
+  // renewal (insurer-set in Plan Manager) - real-world renewal
+  // underwriting varies the same way (a simple personal policy often
+  // auto-renews; commercial/group/higher-risk contracts get a human
+  // look), and Medsa's own granularity for that is the plan, not
+  // anything finer it actually tracks. Reuses the same underwriter
+  // queue/decide.js machinery as a new application, on separate
+  // renewal_underwriter_* columns so a renewal decision never overwrites
+  // the policy's original underwriting history.
+  const needsUnderwriterReview = !!policy?.insurance_plans?.renewal_requires_underwriter_review
   const stage = !policy ? null
     : policy.status==='active' || policy.status==='lapsed' ? 'prep'
     : policy.status==='renewal_in_progress' && !policy.contract_ready_at ? 'checklist'
     : policy.status==='renewal_in_progress' && policy.contract_ready_at && !policy.renewal_terms_confirmed_at ? 'awaiting_signature'
+    : policy.status==='renewal_in_progress' && needsUnderwriterReview && policy.renewal_underwriter_status==='declined' ? 'underwriter_declined'
+    : policy.status==='renewal_in_progress' && needsUnderwriterReview && policy.renewal_underwriter_status!=='approved' ? 'awaiting_underwriter'
     : policy.status==='renewal_in_progress' && policy.renewal_terms_confirmed_at ? 'awaiting_insurer'
     : 'prep'
 
@@ -1734,14 +1746,34 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
     // - the only place a renewal actually goes active again. The terms
     // themselves (date/premium) are already locked in from
     // handleUploadForSignature above, before the patient ever signed -
-    // nothing left to set here, just the send-to-insurer handoff.
+    // nothing left to set here, just the send-to-insurer handoff. If the
+    // plan requires underwriter review on renewal, that review happens
+    // first - confirm_renewal.js itself also refuses until it's approved.
     setSaving(true)
     setError(null)
     const { error: updErr } = await supabase.from('agent_policies').update({
       renewal_terms_confirmed_at: new Date().toISOString(),
+      ...(needsUnderwriterReview ? { renewal_underwriter_status: 'pending', renewal_underwriter_submitted_at: new Date().toISOString() } : {}),
     }).eq('id', policy.id)
     setSaving(false)
     if (updErr) { setError(`Could not save: ${updErr.message}`); return }
+    onRenewed()
+  }
+
+  // A declined renewal isn't a dead end - the agent goes back to the
+  // checklist stage with a fresh contract/terms, same starting point as
+  // any renewal, rather than getting stuck unable to do anything once
+  // declined.
+  async function handleRestartAfterDecline() {
+    setSaving(true)
+    setError(null)
+    const { error: updErr } = await supabase.from('agent_policies').update({
+      contract_ready_at: null, contract_file_path: null, contract_uploaded_at: null, patient_signed_at: null,
+      renewal_terms_confirmed_at: null, renewal_underwriter_status: null, renewal_underwriter_submitted_at: null,
+      renewal_underwriter_decided_at: null, renewal_underwriter_decision_reason: null,
+    }).eq('id', policy.id)
+    setSaving(false)
+    if (updErr) { setError(`Could not restart: ${updErr.message}`); return }
     onRenewed()
   }
 
@@ -1752,6 +1784,8 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
           {stage==='prep'&&'Start renewal'}
           {stage==='checklist'&&'Lock terms & send contract for signature'}
           {stage==='awaiting_signature'&&'Send to insurer'}
+          {stage==='awaiting_underwriter'&&'Awaiting underwriter review'}
+          {stage==='underwriter_declined'&&'Underwriter declined this renewal'}
           {stage==='awaiting_insurer'&&'Awaiting insurer confirmation'}
         </div>
         <div style={{fontSize:'13px',color:C.textSub,marginBottom:'18px'}}>{policy.patient_name} - {policy.plan_name}</div>
@@ -1814,7 +1848,25 @@ function RenewPolicyModal({ policy, onClose, onRenewed }) {
           {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{error}</div>}
           <div style={{display:'flex',gap:'8px'}}>
             <Btn style={{flex:1}} onClick={onClose}>Close</Btn>
-            <Btn variant="primary" style={{flex:1}} onClick={handleSaveTerms} disabled={saving||!policy.patient_signed_at}>{saving?'Sending...':'Send to insurer'}</Btn>
+            <Btn variant="primary" style={{flex:1}} onClick={handleSaveTerms} disabled={saving||!policy.patient_signed_at}>{saving?'Sending...':needsUnderwriterReview?'Send for underwriter review':'Send to insurer'}</Btn>
+          </div>
+        </>}
+
+        {stage==='awaiting_underwriter' && <>
+          <div style={{background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'8px',padding:'12px 14px',marginBottom:'18px',fontSize:'12px',color:C.amber,lineHeight:1.5}}>
+            {'\u25c7'} This plan requires underwriter review on renewal - {policy.patient_name}'s renewal at HK${policy.premium}/mo from {policy.renewal_date?new Date(policy.renewal_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''} is waiting on that decision before it goes to the insurer for payment confirmation. No action needed from you yet.
+          </div>
+          <Btn style={{width:'100%'}} onClick={onClose}>Close</Btn>
+        </>}
+
+        {stage==='underwriter_declined' && <>
+          <div style={{background:C.redLight,border:`0.5px solid ${C.red}`,borderRadius:'8px',padding:'12px 14px',marginBottom:'18px',fontSize:'12px',color:C.red,lineHeight:1.5}}>
+            {'\u2715'} Not approved: {policy.renewal_underwriter_decision_reason||'No reason given.'}
+          </div>
+          {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{error}</div>}
+          <div style={{display:'flex',gap:'8px'}}>
+            <Btn style={{flex:1}} onClick={onClose}>Close</Btn>
+            <Btn variant="primary" style={{flex:1}} onClick={handleRestartAfterDecline} disabled={saving}>{saving?'Restarting...':'Start over with new terms'}</Btn>
           </div>
         </>}
 
@@ -2248,13 +2300,16 @@ function RenewalsScreen({ agent, policies, onRenewed }) {
               {p.status==='renewal_in_progress'&&!p.contract_ready_at&&<Badge text="Renewal in progress" type="waiting"/>}
               {p.status==='renewal_in_progress'&&p.contract_ready_at&&!p.patient_signed_at&&!p.renewal_terms_confirmed_at&&<Badge text="Awaiting signature" type="due"/>}
               {p.status==='renewal_in_progress'&&p.patient_signed_at&&!p.renewal_terms_confirmed_at&&<Badge text="Signed - ready to send" type="ok"/>}
-              {p.status==='renewal_in_progress'&&p.renewal_terms_confirmed_at&&<Badge text="Awaiting insurer" type="waiting"/>}
+              {p.status==='renewal_in_progress'&&p.renewal_terms_confirmed_at&&p.insurance_plans?.renewal_requires_underwriter_review&&p.renewal_underwriter_status==='declined'&&<Badge text="Underwriter declined" type="full"/>}
+              {p.status==='renewal_in_progress'&&p.renewal_terms_confirmed_at&&p.insurance_plans?.renewal_requires_underwriter_review&&p.renewal_underwriter_status!=='approved'&&p.renewal_underwriter_status!=='declined'&&<Badge text="Awaiting underwriter" type="waiting"/>}
+              {p.status==='renewal_in_progress'&&p.renewal_terms_confirmed_at&&(!p.insurance_plans?.renewal_requires_underwriter_review||p.renewal_underwriter_status==='approved')&&<Badge text="Awaiting insurer" type="waiting"/>}
               {p.patient_requested_renewal_at&&<Badge text="Patient requested renewal" type="due"/>}
               <div style={{marginTop:'10px'}}>
                 <Btn variant="primary" style={{width:'100%',fontSize:'12px'}} onClick={()=>setRenewingPolicy(p)}>
                   {p.status!=='renewal_in_progress' ? 'Start renewal'
+                    : p.renewal_terms_confirmed_at&&p.insurance_plans?.renewal_requires_underwriter_review&&p.renewal_underwriter_status==='declined' ? 'View decision'
                     : p.renewal_terms_confirmed_at ? 'View status'
-                    : p.contract_ready_at ? 'Send to insurer'
+                    : p.contract_ready_at ? (p.patient_signed_at&&p.insurance_plans?.renewal_requires_underwriter_review ? 'Send for underwriter review' : p.patient_signed_at ? 'Send to insurer' : 'View status')
                     : 'Lock terms & send for signature'}
                 </Btn>
               </div>
@@ -2712,7 +2767,7 @@ export default function AgentApp() {
     // Real gap found live-testing: no order at all before this - rows
     // came back in whatever order the database felt like, so the list
     // reshuffled on every reload. Newest first, like everything else.
-    let query = supabase.from('agent_policies').select('*, institutions(name)').eq('agent_id', a.id).order('created_at', { ascending: false })
+    let query = supabase.from('agent_policies').select('*, institutions(name), insurance_plans(renewal_requires_underwriter_review)').eq('agent_id', a.id).order('created_at', { ascending: false })
     const { data: policyRows } = await query
     // Real gap found live-testing: a policy that arrived via transfer
     // showed no sign of that at all on the receiving agent's side - no
