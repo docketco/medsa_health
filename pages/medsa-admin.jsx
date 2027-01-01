@@ -2441,7 +2441,7 @@ function ClinicsTab() {
     if (status === 'verified') return '✓ BR/ORPHF matched a real registry'
     if (status === 'partial') return '◇ Only one of BR/ORPHF matched - check the other'
     if (status === 'unverified') return '✗ BR/ORPHF given but didn\'t match either registry'
-    return 'Not checked - no BR/ORPHF number was given at signup'
+    return 'License unchecked - no BR/ORPHF number was given at signup'
   }
   async function loadHistory(clinic) {
     if (historyOpenId === clinic.id) { setHistoryOpenId(null); return }
