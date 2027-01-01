@@ -149,7 +149,7 @@ function AgentLogin({ onLogin }) {
           {error&&<div style={{fontSize:'12px',color:C.red,marginBottom:'12px'}}>{error}</div>}
           <Btn variant="primary" style={{width:'100%'}} onClick={handleLogin} disabled={checking||!email||!password}>{checking?'Checking\u2026':'Sign in'}</Btn>
         </div>
-        <div style={{fontSize:'11px',color:C.textMuted,textAlign:'center',marginTop:'16px',lineHeight:1.5}}>No account yet? <a href="/agent-signup" style={{color:C.green}}>Sign up here</a> - your institution or team lead can still onboard you directly too.</div>
+        <div style={{fontSize:'11px',color:C.textMuted,textAlign:'center',marginTop:'16px',lineHeight:1.5}}>No account yet? Ask the insurer or team you work with to add you - self-serve sign-up is no longer available.</div>
       </div>
     </div>
   )
@@ -454,7 +454,10 @@ function MyInsurersScreen({ agent }) {
   }
   useEffect(() => { load() }, [agent.id])
 
-  const takenIds = new Set(appointments.filter(a=>a.status!=='rejected').map(a=>a.institutions?.id))
+  // 'removed' (the insurer offboarding them, medsa-admin's own staff
+  // tab) is excluded here too, same as 'rejected' - neither should block
+  // requesting a fresh appointment with that same insurer later.
+  const takenIds = new Set(appointments.filter(a=>a.status!=='rejected'&&a.status!=='removed').map(a=>a.institutions?.id))
   const availableInsurers = allInsurers.filter(i=>!takenIds.has(i.id))
   const activeCount = appointments.filter(a=>a.status==='active').length
 
@@ -490,8 +493,8 @@ function MyInsurersScreen({ agent }) {
         <Card key={a.id} style={{padding:'12px 16px',marginBottom:'8px'}}>
           <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
             <div style={{fontSize:'14px',fontWeight:600}}>{a.institutions?.name}</div>
-            <span style={{fontSize:'10px',fontWeight:700,padding:'3px 9px',borderRadius:'20px',background:a.status==='active'?C.greenLight:a.status==='rejected'?C.redLight:C.amberLight,color:a.status==='active'?C.green:a.status==='rejected'?C.red:C.amber}}>
-              {a.status==='active'?'Appointed':a.status==='rejected'?'Rejected':'Pending review'}
+            <span style={{fontSize:'10px',fontWeight:700,padding:'3px 9px',borderRadius:'20px',background:a.status==='active'?C.greenLight:a.status==='rejected'||a.status==='removed'?C.redLight:C.amberLight,color:a.status==='active'?C.green:a.status==='rejected'||a.status==='removed'?C.red:C.amber}}>
+              {a.status==='active'?'Appointed':a.status==='rejected'?'Rejected':a.status==='removed'?'Offboarded':'Pending review'}
             </span>
           </div>
           {/* Real bug found live-testing: the reason was real and saved

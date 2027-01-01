@@ -11,6 +11,13 @@
 // alone, with a forced reset on first use, is the right level for an
 // internal ops login, the same way ClinicOps's own StaffLogin is just
 // name+PIN, no OTP.
+//
+// A same-day self-serve e-sign experiment (type your name on screen) was
+// reverted here per your call - too weak a proof of a real, binding
+// contract for something gating access to patients' health data, and it
+// doesn't verify the signer actually has authority to bind the
+// institution. Back to Medsa admin reviewing a real signed contract file
+// before approving (see ScanDomainsTab's handleApproveRequest).
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'

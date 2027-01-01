@@ -9,6 +9,7 @@
 
 import { createClient } from '@supabase/supabase-js'
 import { sendEmail } from '../../../lib/email'
+import { generateTempPassword } from '../../../lib/tempPassword'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
@@ -31,15 +32,21 @@ export default async function handler(req, res) {
   }).select('id').maybeSingle()
   if (insErr) return res.status(500).json({ status: 'ERROR', message: insErr.message })
 
-  const tempPassword = `Temp${Math.floor(1000 + Math.random() * 9000)}!`
+  const tempPassword = generateTempPassword()
   const { error: pwErr } = await supabase.rpc('set_underwriter_password', { p_underwriter_id: created.id, p_new_password: tempPassword })
   if (pwErr) return res.status(500).json({ status: 'ERROR', message: `Underwriter created but password could not be set: ${pwErr.message}` })
+  // set_underwriter_password clears must_reset_password as part of a
+  // normal self-chosen reset - has to be re-set true after issuing a
+  // temp password here, or it would never actually stick. Caught live-
+  // testing: this was set on the insert instead, before the RPC ever
+  // ran, so it got immediately cleared.
+  await supabase.from('insurance_underwriters').update({ must_reset_password: true }).eq('id', created.id)
 
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://medsa.health'
   const emailResult = await sendEmail({
     to: email.trim(),
     subject: 'Medsa Health - your Underwriter Portal login',
-    html: `<p>Hi ${fullName.trim()},</p><p>You've been added as an underwriter on Medsa.</p><p>Sign in at <a href="${siteUrl}/underwriter-portal">${siteUrl}/underwriter-portal</a> with:</p><p>Email: ${email.trim()}<br/>Temporary password: <strong>${tempPassword}</strong></p><p>Please change this password once you're in.</p>`,
+    html: `<p>Hi ${fullName.trim()},</p><p>You've been added as an underwriter on Medsa.</p><p>Sign in at <a href="${siteUrl}/underwriter-portal">${siteUrl}/underwriter-portal</a> with:</p><p>Email: ${email.trim()}<br/>Temporary password: <strong>${tempPassword}</strong></p><p>You'll be asked to set your own password the first time you sign in.</p>`,
   })
 
   return res.status(200).json({ status: 'OK', underwriterId: created.id, tempPassword, emailSent: emailResult.sent, emailReason: emailResult.reason })
