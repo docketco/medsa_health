@@ -22,13 +22,43 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-  const { inquiryId, policyId, action, underwriterId, underwriterName, reason, reportNote, reportDoctor } = req.body || {}
+  const { inquiryId, policyId, action, underwriterId, underwriterName, reason, reportNote, reportDoctor, reviewType } = req.body || {}
   if (!inquiryId && !policyId) return res.status(400).json({ status: 'ERROR', message: 'inquiryId or policyId is required.' })
   if (!action) return res.status(400).json({ status: 'ERROR', message: 'action is required.' })
   if (!['approve', 'decline', 'request_report'].includes(action)) return res.status(400).json({ status: 'ERROR', message: 'Invalid action.' })
 
   const actorType = req.body.medsaStaff ? 'medsa_staff' : 'underwriter'
   const nowIso = new Date().toISOString()
+
+  // ── Renewal review (item 5) - a decision on an already-active policy's
+  // renewal, never the policy's original underwriting (underwriter_status/
+  // underwriter_submitted_at stay untouched). ──────────────────────────────
+  if (policyId && reviewType === 'renewal') {
+    if (action === 'request_report') return res.status(400).json({ status: 'ERROR', message: 'request_report only applies to an application, not a renewal.' })
+    const { data: policy } = await supabase.from('agent_policies').select('id, renewal_underwriter_status, patient_name, plan_name').eq('id', policyId).maybeSingle()
+    if (!policy) return res.status(404).json({ status: 'ERROR', message: 'Policy not found.' })
+    if (policy.renewal_underwriter_status !== 'pending') return res.status(400).json({ status: 'ERROR', message: 'This renewal is no longer pending review.' })
+
+    if (action === 'approve') {
+      const { data: updated } = await supabase.from('agent_policies').update({
+        renewal_underwriter_status: 'approved', renewal_underwriter_id: underwriterId || null, renewal_underwriter_decided_at: nowIso, renewal_underwriter_decision_reason: reason || null,
+      }).eq('id', policyId).eq('renewal_underwriter_status', 'pending').select('id')
+      if (!updated || updated.length === 0) return res.status(409).json({ status: 'ERROR', message: 'Someone else already decided this case.' })
+      await supabase.from('underwriting_audit_log').insert({
+        policy_id: policyId, actor_type: actorType, actor_name: underwriterName || null, action: 'renewal_approved', detail: reason || null,
+      })
+    } else if (action === 'decline') {
+      if (!reason?.trim()) return res.status(400).json({ status: 'ERROR', message: 'A decline needs a reason - the agent sees this.' })
+      const { data: updated } = await supabase.from('agent_policies').update({
+        renewal_underwriter_status: 'declined', renewal_underwriter_id: underwriterId || null, renewal_underwriter_decided_at: nowIso, renewal_underwriter_decision_reason: reason.trim(),
+      }).eq('id', policyId).eq('renewal_underwriter_status', 'pending').select('id')
+      if (!updated || updated.length === 0) return res.status(409).json({ status: 'ERROR', message: 'Someone else already decided this case.' })
+      await supabase.from('underwriting_audit_log').insert({
+        policy_id: policyId, actor_type: actorType, actor_name: underwriterName || null, action: 'renewal_declined', detail: reason.trim(),
+      })
+    }
+    return res.status(200).json({ status: 'OK' })
+  }
 
   // ── Policy approval (agent-written policy, submitted for sign-off) ──────
   if (policyId) {

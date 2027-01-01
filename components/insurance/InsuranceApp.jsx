@@ -155,6 +155,18 @@ function PlanExtrasManager({ plan, onChanged }) {
   const [loading,setLoading]=useState(true)
   const [newRider,setNewRider]=useState({ name:'', monthly_premium:'', description:'' })
   const [newDeductible,setNewDeductible]=useState({ deductible_hkd:'', premium_adjustment_pct:'' })
+  const [reviewToggling,setReviewToggling]=useState(false)
+
+  // Item 5, per your call: in real life, simple personal plans can renew
+  // on their own but commercial/group/higher-risk ones need a human look -
+  // this is the per-plan switch for that, read by AgentApp's
+  // RenewPolicyModal and enforced again server-side in confirm_renewal.js.
+  async function toggleRenewalReview() {
+    setReviewToggling(true)
+    await supabase.from('insurance_plans').update({ renewal_requires_underwriter_review: !plan.renewal_requires_underwriter_review }).eq('id', plan.id)
+    setReviewToggling(false)
+    onChanged?.()
+  }
 
   async function load() {
     setLoading(true)
@@ -190,6 +202,10 @@ function PlanExtrasManager({ plan, onChanged }) {
   return (
     <div style={{background:C.beige,borderRadius:'8px',padding:'12px',marginTop:'10px'}}>
       {loading&&<div style={{fontSize:'11px',color:C.textMuted}}>Loading…</div>}
+      <label style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'12px',marginBottom:'14px',cursor:reviewToggling?'wait':'pointer'}}>
+        <input type="checkbox" checked={!!plan.renewal_requires_underwriter_review} disabled={reviewToggling} onChange={toggleRenewalReview}/>
+        Renewals on this plan need underwriter review before the premium can be confirmed
+      </label>
       <div style={{fontSize:'11px',fontWeight:600,textTransform:'uppercase',color:C.textMuted,marginBottom:'6px'}}>Riders / add-ons</div>
       {riders.map(r=>(
         <div key={r.id} style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:'12px',padding:'4px 0'}}>
@@ -462,16 +478,6 @@ export function PlanManager({ company, readOnly=false, insurerSelfServe=false })
   const [descriptionError,setDescriptionError]=useState(null)
   const [tiers,setTiers]=useState([{ age_min:'', age_max:'', monthly_premium:'', semi_private_premium:'', private_premium:'', annual_limit:'' }])
   const [expandedPlanId,setExpandedPlanId]=useState(null)
-  // Whether this insurer's own Stripe account is actually ready to take a
-  // charge - the self-serve toggle below is per-PLAN (an insurer might
-  // want it for some plans and not others), but it can only ever be
-  // turned on once the COMPANY-level Connect account (Payments tab) is
-  // connected, since that's what the checkout money actually routes to.
-  const [connectActive,setConnectActive]=useState(false)
-  useEffect(() => {
-    supabase.from('insurance_companies').select('stripe_connect_status').eq('id', company.id).maybeSingle()
-      .then(({data}) => setConnectActive(data?.stripe_connect_status === 'active'))
-  }, [company.id])
 
   async function load() {
     setLoading(true)
@@ -1883,7 +1889,7 @@ function PolicyRosterScreen({ company }) {
   async function load() {
     setLoading(true)
     const { data } = await supabase.from('agent_policies')
-      .select('id, patient_name, plan_name, policy_number, status, premium, start_date, renewal_date, underwriter_status, underwriter_decision_reason, contract_ready_at, patient_signed_at, renewal_terms_confirmed_at, premium_confirmed_by, premium_payment_reference, premium_proof_path, agents(full_name)')
+      .select('id, patient_name, plan_name, policy_number, status, premium, start_date, renewal_date, underwriter_status, underwriter_decision_reason, contract_ready_at, patient_signed_at, renewal_terms_confirmed_at, renewal_underwriter_status, renewal_underwriter_decision_reason, premium_confirmed_by, premium_payment_reference, premium_proof_path, agents(full_name), insurance_plans(renewal_requires_underwriter_review)')
       .eq('institution_id', company.institutionRefId).order('created_at', { ascending: false })
     setPolicies(data||[])
     setLoading(false)
@@ -1898,7 +1904,13 @@ function PolicyRosterScreen({ company }) {
   // Never the agent, on either - see mark_premium_received.js /
   // confirm_renewal.js for why.
   const needsPremium = policies.filter(p => p.underwriter_status==='approved' && p.status==='quote')
-  const needsRenewalConfirm = policies.filter(p => p.status==='renewal_in_progress' && p.renewal_terms_confirmed_at)
+  // Item 5: a plan requiring underwriter review on renewal isn't ready
+  // for payment confirmation until that review is actually approved -
+  // confirm_renewal.js itself also refuses it, this just keeps it off
+  // the list so finance staff aren't shown something they'd be rejected
+  // for trying to confirm.
+  const needsRenewalConfirm = policies.filter(p => p.status==='renewal_in_progress' && p.renewal_terms_confirmed_at && (!p.insurance_plans?.renewal_requires_underwriter_review || p.renewal_underwriter_status==='approved'))
+  const awaitingUnderwriterRenewal = policies.filter(p => p.status==='renewal_in_progress' && p.renewal_terms_confirmed_at && p.insurance_plans?.renewal_requires_underwriter_review && p.renewal_underwriter_status!=='approved')
   const actionable = [...needsPremium.map(p=>({...p, _kind:'issue'})), ...needsRenewalConfirm.map(p=>({...p, _kind:'renew'}))]
 
   async function submitConfirm(p) {
@@ -1946,6 +1958,16 @@ function PolicyRosterScreen({ company }) {
 
   return (
     <div style={{padding:'16px'}}>
+      {awaitingUnderwriterRenewal.length>0&&<div style={{marginBottom:'18px'}}>
+        <SecLabel>Waiting on underwriter review ({awaitingUnderwriterRenewal.length})</SecLabel>
+        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px',lineHeight:1.5}}>These plans require underwriter review on renewal - nothing for you to do here until that's decided.</div>
+        {awaitingUnderwriterRenewal.map(p=>(
+          <Card key={`uw-${p.id}`} style={{padding:'12px 16px',marginBottom:'8px'}}>
+            <div style={{fontSize:'13px',fontWeight:600}}>{p.patient_name} - {p.plan_name}</div>
+            <div style={{fontSize:'11px',color:p.renewal_underwriter_status==='declined'?C.red:C.textMuted}}>{p.renewal_underwriter_status==='declined' ? `Declined: ${p.renewal_underwriter_decision_reason||'No reason given'}` : 'Pending underwriter decision'}</div>
+          </Card>
+        ))}
+      </div>}
       {actionable.length>0&&<div style={{marginBottom:'18px'}}>
         <SecLabel>Needs your confirmation ({actionable.length})</SecLabel>
         <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px',lineHeight:1.5}}>Only your back-office can confirm the premium actually landed - this is the one step that activates a policy or a renewal. Enter who's confirming for the audit record.</div>
@@ -2167,21 +2189,17 @@ export function InsuranceAdminClaimsLog({ onOpenClaim, company }) {
 
 // ── PRE-AUTHORIZATION REQUESTS (real GOP flow) ─────────────────────────────
 // Real gap this closes: "pre-authorization" used to just mean an amber
-// Two separate money things an insurer manages here, neither of which is
-// Medsa collecting a patient's premium: (1) Medsa's own platform
-// subscription, a flat monthly fee medsa-admin sets and the insurer pays
-// via the Checkout link admin sends them - shown here read-only so the
-// insurer can see their own status; and (2) their own Stripe Connect
-// account, which THIS insurer controls end to end, for Bowtie-style
-// self-serve checkout on their automated-purchase plans (the patient pays
-// the insurer's connected account directly - Medsa's Stripe integration
-// only ever facilitates the checkout page).
+// Medsa's own platform subscription - a flat monthly fee medsa-admin sets
+// and the insurer pays via the Checkout link admin sends them, shown here
+// read-only so the insurer can see their own status. (Stripe Connect
+// self-serve checkout, where the insurer's own connected account took the
+// patient's first premium directly, was removed per your call - you don't
+// want to deal with Stripe on that side at all, just a confirming
+// mechanism once the money has actually landed in the insurer's own
+// system. See the payment-confirmation API work instead.)
 function PaymentsManager({ company }) {
   const [status,setStatus]=useState(null)
   const [loading,setLoading]=useState(true)
-  const [connecting,setConnecting]=useState(false)
-  const [refreshing,setRefreshing]=useState(false)
-  const [connectNotice,setConnectNotice]=useState(null)
   const [subscriptionNotice,setSubscriptionNotice]=useState(null)
   const [startingCard,setStartingCard]=useState(false)
   const [choosingBank,setChoosingBank]=useState(false)
@@ -2216,7 +2234,7 @@ function PaymentsManager({ company }) {
   async function load() {
     setLoading(true)
     const { data } = await supabase.from('insurance_companies')
-      .select('subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end, subscription_payment_method, stripe_payments_enabled, stripe_connect_status, stripe_subscription_id')
+      .select('subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end, subscription_payment_method, stripe_payments_enabled, stripe_subscription_id')
       .eq('id', company.id).maybeSingle()
     setStatus(data)
     setLoading(false)
@@ -2248,10 +2266,9 @@ function PaymentsManager({ company }) {
     } finally { setStartingCard(false) }
   }
 
-  // Same real-time sync as the Connect status check below - the
-  // customer.subscription.updated webhook can lag or (as found live-
-  // testing) be pointed at a stale signing secret with no on-screen way to
-  // tell, so this re-checks Stripe directly on load too.
+  // The customer.subscription.updated webhook can lag, or (as found
+  // live-testing) be pointed at a stale signing secret with no on-screen
+  // way to tell - this re-checks Stripe directly on load too.
   useEffect(() => {
     if (!status?.stripe_subscription_id) return
     fetch('/api/admin/refresh_subscription_status', {
@@ -2259,41 +2276,6 @@ function PaymentsManager({ company }) {
       body: JSON.stringify({ companyId: company.id }),
     }).then(()=>load()).catch(()=>{})
   }, [status?.stripe_subscription_id])
-
-  // Re-checks the real Stripe account status on load (not just whatever
-  // this app's own database last had) - catches an onboarding that
-  // finished in another tab, or a webhook that hasn't arrived yet.
-  useEffect(() => {
-    fetch('/api/insurer/refresh_connect_status', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ companyId: company.id }),
-    }).then(()=>load()).catch(()=>{})
-  }, [company.id])
-
-  async function connectStripe() {
-    setConnecting(true); setConnectNotice(null)
-    try {
-      const res = await fetch('/api/insurer/create_connect_account_link', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ companyId: company.id }),
-      })
-      const data = await res.json()
-      if (data.status === 'CREATED') window.location.href = data.onboardingUrl
-      else setConnectNotice(data.message || 'Could not start Stripe onboarding.')
-    } finally { setConnecting(false) }
-  }
-
-  async function refreshStatus() {
-    setRefreshing(true); setConnectNotice(null)
-    try {
-      await fetch('/api/insurer/refresh_connect_status', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ companyId: company.id }),
-      })
-      await load()
-      setConnectNotice('Refreshed.')
-    } finally { setRefreshing(false) }
-  }
 
   if (loading || !status) return <div style={{padding:'40px 24px',textAlign:'center',color:C.textMuted,fontSize:'13px'}}>Loading…</div>
 
@@ -2308,7 +2290,6 @@ function PaymentsManager({ company }) {
     )
   }
 
-  const connectActive = status.stripe_connect_status === 'active'
   const subscriptionSettled = status.subscription_status === 'active'
 
   return (
@@ -2345,20 +2326,6 @@ function PaymentsManager({ company }) {
         {!subscriptionSettled&&status.subscription_payment_method==='card'&&
           <button onClick={chooseCard} disabled={startingCard} style={{width:'100%',marginTop:'12px',padding:'10px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{startingCard?'Opening Stripe…':`Pay HK$${(status.subscription_fee_hkd_monthly*1.035).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})} by card`}</button>}
         {subscriptionNotice&&<div style={{marginTop:'10px',fontSize:'11px',color:C.red}}>{subscriptionNotice}</div>}
-      </Card>
-
-      <Card style={{padding:'16px 18px',marginBottom:'16px'}}>
-        <div style={{fontSize:'14px',fontWeight:700,marginBottom:'4px'}}>Your Stripe account (self-serve checkout)</div>
-        <div style={{fontSize:'12px',color:C.textSub,marginBottom:'12px'}}>Connect your own Stripe account to let patients pay their first premium directly to you at checkout, Bowtie-style - the money goes straight to your account, Medsa never touches it or takes a cut. Without this, the automated path just holds the policy and you bill the patient yourselves, same as today.</div>
-        <div style={{display:'flex',alignItems:'center',gap:'8px',marginBottom:'12px'}}>
-          <span style={{fontSize:'10px',padding:'3px 9px',borderRadius:'20px',fontWeight:600,background:connectActive?C.greenLight:status.stripe_connect_status==='onboarding'?C.amberLight:C.card,color:connectActive?C.green:status.stripe_connect_status==='onboarding'?C.amber:C.textMuted}}>
-            {connectActive?'Connected':status.stripe_connect_status==='onboarding'?'Onboarding started - not finished yet':'Not connected'}
-          </span>
-          <span onClick={refreshStatus} style={{fontSize:'11px',color:C.green,cursor:'pointer'}}>{refreshing?'Refreshing…':'↻ Refresh status'}</span>
-        </div>
-        {!connectActive&&<button onClick={connectStripe} disabled={connecting} style={{width:'100%',padding:'10px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer',marginBottom:'8px'}}>{connecting?'Opening Stripe…':status.stripe_connect_status==='onboarding'?'Finish onboarding on Stripe':'Connect Stripe account'}</button>}
-        {connectActive&&<div style={{padding:'10px 12px',background:C.cream,borderRadius:'8px',fontSize:'12px',color:C.textSub}}>Connected. Self-serve checkout per plan is shelved for now - every purchase goes through an agent, so this account just sits ready for if/when that changes.</div>}
-        {connectNotice&&<div style={{marginTop:'10px',fontSize:'11px',color:connectNotice==='Refreshed.'?C.green:C.red}}>{connectNotice}</div>}
       </Card>
     </div>
   )

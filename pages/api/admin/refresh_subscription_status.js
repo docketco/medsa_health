@@ -1,8 +1,7 @@
 // pages/api/admin/refresh_subscription_status.js
 // ─────────────────────────────────────────────────────────────────────────────
 // Pulls the real subscription status/period-end straight from Stripe and
-// syncs it onto insurance_companies - same reasoning as
-// refresh_connect_status.js for Connect accounts. Doesn't rely on the
+// syncs it onto insurance_companies. Doesn't rely on the
 // customer.subscription.updated webhook alone, so a status check here isn't
 // blocked on the webhook destination being configured correctly.
 // ─────────────────────────────────────────────────────────────────────────────

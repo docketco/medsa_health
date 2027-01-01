@@ -259,10 +259,82 @@ function PolicyCard({ policy, underwriter, onDecided }) {
   )
 }
 
+// Item 5, per your call: a renewal on a plan flagged
+// renewal_requires_underwriter_review - a different real decision
+// ("should this already-active policy's renewal go through") from
+// PolicyCard's ("should this new policy be accepted"), so its own card
+// rather than overloading PolicyCard's fields with two different meanings.
+function RenewalCard({ policy, underwriter, onDecided }) {
+  const [expanded,setExpanded]=useState(false)
+  const [reason,setReason]=useState('')
+  const [showDecline,setShowDecline]=useState(false)
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState(null)
+
+  async function act(action) {
+    setBusy(true); setError(null)
+    try {
+      const res = await fetch('/api/underwriter/decide', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ policyId: policy.id, reviewType: 'renewal', action, underwriterId: underwriter.id, underwriterName: underwriter.full_name, reason }),
+      })
+      const data = await res.json()
+      if (data.status !== 'OK') {
+        setError(data.message||'Could not save this decision.')
+        if (res.status === 409) onDecided()
+        setBusy(false); return
+      }
+      onDecided()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function openDoc(path) {
+    const { data } = await supabase.storage.from('policy-contracts').createSignedUrl(path, 300)
+    if (data?.signedUrl) window.open(data.signedUrl, '_blank')
+  }
+
+  return (
+    <Card style={{marginBottom:'10px'}}>
+      <div style={{padding:'14px 16px',cursor:'pointer'}} onClick={()=>setExpanded(x=>!x)}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:'10px'}}>
+          <div>
+            <div style={{fontSize:'13px',fontWeight:600}}>{policy.patient_name||'Unnamed patient'}</div>
+            <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{policy.plan_name} — by {policy.agents?.full_name||'an agent'}</div>
+          </div>
+          <span style={{fontSize:'10px',fontWeight:700,padding:'3px 9px',borderRadius:'20px',background:C.amberLight,color:C.amber,whiteSpace:'nowrap'}}>Renewal</span>
+        </div>
+        {policy.premium!=null&&<div style={{fontSize:'12px',color:C.textSub,marginTop:'6px'}}>HK${policy.premium}/mo from {policy.renewal_date?new Date(policy.renewal_date).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'}):''}</div>}
+      </div>
+      {expanded&&<div style={{padding:'0 16px 16px',borderTop:`0.5px solid ${C.border}`}} onClick={e=>e.stopPropagation()}>
+        {policy.contract_file_path&&<div onClick={()=>openDoc(policy.contract_file_path)} style={{fontSize:'12px',color:C.blue,cursor:'pointer',marginBottom:'10px'}}>📄 View signed renewal contract</div>}
+        {policy.policy_number&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'8px'}}>Policy number {policy.policy_number}</div>}
+        {error&&<div style={{fontSize:'11px',color:C.red,marginBottom:'8px'}}>{error}</div>}
+        {showDecline ? (
+          <div style={{marginBottom:'8px'}}>
+            <textarea value={reason} onChange={e=>setReason(e.target.value)} rows={2} placeholder="Reason - the agent sees this" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'8px 10px',fontSize:'12px',boxSizing:'border-box',fontFamily:'inherit',marginBottom:'8px'}}/>
+            <div style={{display:'flex',gap:'8px'}}>
+              <Btn style={{flex:1,fontSize:'12px'}} onClick={()=>setShowDecline(false)}>Cancel</Btn>
+              <Btn variant="danger" style={{flex:1,fontSize:'12px'}} disabled={busy||!reason.trim()} onClick={()=>act('decline')}>{busy?'Saving…':'Confirm decline'}</Btn>
+            </div>
+          </div>
+        ) : (
+          <div style={{display:'flex',gap:'8px',flexWrap:'wrap'}}>
+            <Btn variant="primary" style={{flex:1,fontSize:'12px'}} disabled={busy} onClick={()=>act('approve')}>{busy?'Saving…':'✓ Approve'}</Btn>
+            <Btn variant="danger" style={{flex:1,fontSize:'12px'}} disabled={busy} onClick={()=>setShowDecline(true)}>✕ Decline</Btn>
+          </div>
+        )}
+      </div>}
+    </Card>
+  )
+}
+
 function QueueScreen({ underwriter }) {
   const [flagged,setFlagged]=useState([])
   const [cleanSignoff,setCleanSignoff]=useState([])
   const [pendingPolicies,setPendingPolicies]=useState([])
+  const [pendingRenewals,setPendingRenewals]=useState([])
   const [loading,setLoading]=useState(true)
 
   async function load() {
@@ -275,6 +347,7 @@ function QueueScreen({ underwriter }) {
     setFlagged(data.flagged||[])
     setCleanSignoff(data.cleanSignoff||[])
     setPendingPolicies(data.pendingPolicies||[])
+    setPendingRenewals(data.pendingRenewals||[])
     setLoading(false)
   }
   useEffect(() => { load() }, [underwriter.id])
@@ -304,6 +377,10 @@ function QueueScreen({ underwriter }) {
       <SecLabel>Policies submitted by agents ({pendingPolicies.length})</SecLabel>
       {pendingPolicies.length===0&&<div style={{fontSize:'12px',color:C.textMuted}}>Nothing submitted right now.</div>}
       {pendingPolicies.map(p=><PolicyCard key={p.id} policy={p} underwriter={underwriter} onDecided={load}/>)}
+
+      <SecLabel>Renewals needing review ({pendingRenewals.length})</SecLabel>
+      {pendingRenewals.length===0&&<div style={{fontSize:'12px',color:C.textMuted}}>Nothing waiting on a renewal review right now.</div>}
+      {pendingRenewals.map(p=><RenewalCard key={p.id} policy={p} underwriter={underwriter} onDecided={load}/>)}
     </PageWrap>
   )
 }
