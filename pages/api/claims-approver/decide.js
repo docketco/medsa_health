@@ -9,17 +9,30 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
+import { verifyClaimsApproverSession } from '../../../lib/portalSession'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-  const { claimId, action, approverId, approverName, reason } = req.body || {}
+  const { claimId, action, approverId, approverName, reason, sessionToken } = req.body || {}
   if (!claimId || !action) return res.status(400).json({ status: 'ERROR', message: 'claimId and action are required.' })
   if (!['approve', 'reject'].includes(action)) return res.status(400).json({ status: 'ERROR', message: 'Invalid action.' })
 
-  const { data: claim } = await supabase.from('insurance_claims').select('id, status, patient_copay_amount, deductible_applied').eq('id', claimId).maybeSingle()
+  // Real fix from the security review: approverId alone isn't a secret -
+  // this used to let anyone approve or reject any insurer's claim (real
+  // money paid out), with no login at all.
+  const session = await verifyClaimsApproverSession(supabase, { approverId, sessionToken })
+  if (!session.ok) return res.status(401).json({ status: 'ERROR', message: session.error })
+
+  const { data: claim } = await supabase.from('insurance_claims').select('id, status, plan_id, patient_copay_amount, deductible_applied, insurance_plans(company_name)').eq('id', claimId).maybeSingle()
   if (!claim) return res.status(404).json({ status: 'ERROR', message: 'Claim not found.' })
+  // Same company_name match list_queue.js already uses to scope the
+  // queue - insurance_claims has no institution_id FK that actually means
+  // "which insurer owns this claim" (see list_queue.js's own header
+  // comment on that column meaning something else entirely).
+  const { data: ownCompany } = await supabase.from('insurance_companies').select('name').eq('institution_ref_id', session.institutionId).maybeSingle()
+  if (!ownCompany || ownCompany.name !== claim.insurance_plans?.company_name) return res.status(403).json({ status: 'ERROR', message: "This isn't one of your company's claims." })
   // Real bug this fixes: this only ever accepted status='pending', so a
   // 'pending_review' claim (the other real pending state list_queue.js's
   // own queue now correctly surfaces, see its header comment) always

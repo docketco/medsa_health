@@ -113,7 +113,7 @@ function CaseCard({ inquiry, underwriter, isCleanSignoff, onDecided }) {
     try {
       const res = await fetch('/api/underwriter/decide', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ inquiryId: inquiry.id, action, underwriterId: underwriter.id, underwriterName: underwriter.full_name, ...extra }),
+        body: JSON.stringify({ inquiryId: inquiry.id, action, underwriterId: underwriter.id, underwriterName: underwriter.full_name, sessionToken: underwriter.sessionToken, ...extra }),
       })
       const data = await res.json()
       if (data.status !== 'OK') {
@@ -199,7 +199,7 @@ function PolicyCard({ policy, underwriter, onDecided }) {
     try {
       const res = await fetch('/api/underwriter/decide', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ policyId: policy.id, action, underwriterId: underwriter.id, underwriterName: underwriter.full_name, reason }),
+        body: JSON.stringify({ policyId: policy.id, action, underwriterId: underwriter.id, underwriterName: underwriter.full_name, sessionToken: underwriter.sessionToken, reason }),
       })
       const data = await res.json()
       if (data.status !== 'OK') {
@@ -276,7 +276,7 @@ function RenewalCard({ policy, underwriter, onDecided }) {
     try {
       const res = await fetch('/api/underwriter/decide', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ policyId: policy.id, reviewType: 'renewal', action, underwriterId: underwriter.id, underwriterName: underwriter.full_name, reason }),
+        body: JSON.stringify({ policyId: policy.id, reviewType: 'renewal', action, underwriterId: underwriter.id, underwriterName: underwriter.full_name, sessionToken: underwriter.sessionToken, reason }),
       })
       const data = await res.json()
       if (data.status !== 'OK') {
@@ -341,7 +341,7 @@ function QueueScreen({ underwriter }) {
     setLoading(true)
     const res = await fetch('/api/underwriter/list_queue', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ underwriterId: underwriter.id }),
+      body: JSON.stringify({ underwriterId: underwriter.id, sessionToken: underwriter.sessionToken }),
     })
     const data = await res.json()
     setFlagged(data.flagged||[])
@@ -452,7 +452,12 @@ export default function UnderwriterApp() {
         </div>
         <Btn onClick={handleLogout}>Sign out</Btn>
       </div>
-      <QueueScreen underwriter={underwriter}/>
+      {/* sessionToken is only ever kept in this component's own state
+          (never in the underwriter object session_check/login return) -
+          attached here so decide.js/list_queue.js can finally prove the
+          caller really is logged in, not just naming an underwriterId
+          anyone with the public anon key could read off Supabase. */}
+      <QueueScreen underwriter={{ ...underwriter, sessionToken }}/>
     </div>
   )
 }

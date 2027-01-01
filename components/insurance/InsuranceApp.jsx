@@ -1685,7 +1685,7 @@ function StaffScreen({ company }) {
     try {
       const res = await fetch('/api/insurer/onboard_underwriter', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ ...underwriterForm, institutionId: company.institutionRefId }),
+        body: JSON.stringify({ ...underwriterForm, institutionId: company.institutionRefId, sessionToken: company.sessionToken }),
       })
       const data = await res.json()
       if (data.status !== 'OK') { setUnderwriterNotice(data.message||'Could not add underwriter.'); setSavingUnderwriter(false); return }
@@ -1704,7 +1704,7 @@ function StaffScreen({ company }) {
     try {
       const res = await fetch('/api/insurer/onboard_claims_approver', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ ...approverForm, institutionId: company.institutionRefId }),
+        body: JSON.stringify({ ...approverForm, institutionId: company.institutionRefId, sessionToken: company.sessionToken }),
       })
       const data = await res.json()
       if (data.status !== 'OK') { setApproverNotice(data.message||'Could not add claims approver.'); setSavingApprover(false); return }
@@ -1729,7 +1729,7 @@ function StaffScreen({ company }) {
     try {
       const res = await fetch('/api/insurer/regenerate_staff_password', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ role, targetId: target.id, institutionId: company.institutionRefId }),
+        body: JSON.stringify({ role, targetId: target.id, institutionId: company.institutionRefId, sessionToken: company.sessionToken }),
       })
       const data = await res.json()
       if (data.status === 'OK') setStaffRegenResult({ id: target.id, password: data.tempPassword })
@@ -1967,7 +1967,7 @@ function PolicyRosterScreen({ company }) {
       }
       const res = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ policyId: p.id, institutionId: company.institutionRefId, confirmedByName: confirmedByName.trim(), paymentReference: paymentReference.trim()||null, proofPath }),
+        body: JSON.stringify({ policyId: p.id, institutionId: company.institutionRefId, sessionToken: company.sessionToken, confirmedByName: confirmedByName.trim(), paymentReference: paymentReference.trim()||null, proofPath }),
       })
       const json = await res.json()
       if (json.status !== 'OK') throw new Error(json.message || 'Could not confirm.')

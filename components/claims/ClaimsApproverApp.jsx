@@ -105,7 +105,7 @@ function ClaimCard({ claim, approver, onDecided }) {
     try {
       const res = await fetch('/api/claims-approver/decide', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ claimId: claim.id, action, approverId: approver.id, approverName: approver.full_name, reason }),
+        body: JSON.stringify({ claimId: claim.id, action, approverId: approver.id, approverName: approver.full_name, sessionToken: approver.sessionToken, reason }),
       })
       const data = await res.json()
       if (data.status !== 'OK') {
@@ -163,7 +163,7 @@ function ClaimsQueueScreen({ approver }) {
     setLoading(true)
     const res = await fetch('/api/claims-approver/list_queue', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ approverId: approver.id }),
+      body: JSON.stringify({ approverId: approver.id, sessionToken: approver.sessionToken }),
     })
     const data = await res.json()
     setClaims(data.claims||[])
@@ -253,7 +253,7 @@ export default function ClaimsApproverApp() {
         </div>
         <Btn onClick={handleLogout}>Sign out</Btn>
       </div>
-      <ClaimsQueueScreen approver={approver}/>
+      <ClaimsQueueScreen approver={{ ...approver, sessionToken }}/>
     </div>
   )
 }

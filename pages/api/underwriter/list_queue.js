@@ -17,22 +17,29 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
+import { verifyUnderwriterSession, verifyAdminGatePassword } from '../../../lib/portalSession'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-  const { underwriterId, medsaStaff } = req.body || {}
+  const { underwriterId, medsaStaff, sessionToken } = req.body || {}
 
+  // Real fix from the security review: underwriterId alone isn't a secret,
+  // and medsaStaff previously needed no credentials of any kind - either
+  // way this used to hand over every declared condition/HKID in a whole
+  // insurer's pending queue to anyone who asked. Gated the same way
+  // decide.js now is.
   let companyNames = []
   if (medsaStaff) {
+    if (!verifyAdminGatePassword(req)) return res.status(401).json({ status: 'ERROR', message: 'Not authorized for Medsa-staff review.' })
     const { data: delegated } = await supabase.from('insurance_companies').select('name').eq('underwriting_delegated_to_medsa', true)
     companyNames = (delegated || []).map(c => c.name)
   } else {
     if (!underwriterId) return res.status(400).json({ status: 'ERROR', message: 'underwriterId is required.' })
-    const { data: underwriter } = await supabase.from('insurance_underwriters').select('institution_id').eq('id', underwriterId).maybeSingle()
-    if (!underwriter) return res.status(404).json({ status: 'ERROR', message: 'Underwriter not found.' })
-    const { data: companies } = await supabase.from('insurance_companies').select('name').eq('institution_ref_id', underwriter.institution_id)
+    const session = await verifyUnderwriterSession(supabase, { underwriterId, sessionToken })
+    if (!session.ok) return res.status(401).json({ status: 'ERROR', message: session.error })
+    const { data: companies } = await supabase.from('insurance_companies').select('name').eq('institution_ref_id', session.institutionId)
     companyNames = (companies || []).map(c => c.name)
   }
   if (companyNames.length === 0) return res.status(200).json({ status: 'OK', flagged: [], cleanSignoff: [] })
