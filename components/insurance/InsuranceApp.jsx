@@ -1563,17 +1563,19 @@ function StaffScreen({ company }) {
   // their other insurers, same multi-insurer model you confirmed.
   const [appointedAgents,setAppointedAgents]=useState([])
   const [offboardingId,setOffboardingId]=useState(null)
+  const [regeneratingStaffId,setRegeneratingStaffId]=useState(null)
+  const [staffRegenResult,setStaffRegenResult]=useState(null)
 
   async function load() {
     setLoading(true)
     const { data: underwriterRows } = await supabase.from('insurance_underwriters')
-      .select('id, full_name, email, medsa_id, active').eq('institution_id', company.institutionRefId).order('created_at')
+      .select('id, full_name, email, medsa_id, active, must_reset_password').eq('institution_id', company.institutionRefId).order('created_at')
     setUnderwriters(underwriterRows||[])
     const { data: agentRows } = await supabase.from('agent_institution_appointments')
       .select('id, agents(full_name, email, medsa_id)').eq('institution_id', company.institutionRefId).eq('status','active').order('appointed_at')
     setAppointedAgents((agentRows||[]).filter(r=>r.agents))
     const { data: approverRows } = await supabase.from('insurance_claims_approvers')
-      .select('id, full_name, email, medsa_id, active').eq('institution_id', company.institutionRefId).order('created_at')
+      .select('id, full_name, email, medsa_id, active, must_reset_password').eq('institution_id', company.institutionRefId).order('created_at')
     setApprovers(approverRows||[])
     // Self-service requests from agents (My Insurers) asking to be
     // appointed - a real decision only the insurer can make, per HK's
@@ -1715,6 +1717,29 @@ function StaffScreen({ company }) {
     }
   }
 
+  // Real fix for "no way to see the temp password again once the one-time
+  // notice is dismissed/lost" - rather than persisting the plaintext
+  // anywhere (a real credential-leak risk on a table anon can read from),
+  // this issues a fresh one on demand, shown once, any time the account
+  // is still unclaimed - same reasoning/pattern as medsa-admin's insurer
+  // regenerate button.
+  async function regenerateStaffPassword(role, target) {
+    setRegeneratingStaffId(target.id)
+    setStaffRegenResult(null)
+    try {
+      const res = await fetch('/api/insurer/regenerate_staff_password', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ role, targetId: target.id, institutionId: company.institutionRefId }),
+      })
+      const data = await res.json()
+      if (data.status === 'OK') setStaffRegenResult({ id: target.id, password: data.tempPassword })
+      else setStaffRegenResult({ id: target.id, error: data.message })
+    } finally {
+      setRegeneratingStaffId(null)
+      load()
+    }
+  }
+
   async function offboardUnderwriter(u) {
     setOffboardingId(u.id)
     await supabase.from('insurance_underwriters').update({ active: false, current_session_token: null }).eq('id', u.id)
@@ -1743,12 +1768,17 @@ function StaffScreen({ company }) {
         <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>Reviews flagged/clean-signoff applications and agent-submitted policies in the Underwriter Portal (/underwriter-portal) - never sees them here.</div>
         {underwriters.filter(u=>u.active).length===0&&<div style={{fontSize:'12px',color:C.textMuted,marginBottom:'8px'}}>None yet - applications wait here until someone can review them.</div>}
         {underwriters.filter(u=>u.active).map(u=>(
-          <div key={u.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'6px'}}>
-            <div>
-              <div style={{fontSize:'13px'}}>{u.full_name}</div>
-              <div style={{fontSize:'11px',color:C.textMuted}}>{u.medsa_id}</div>
+          <div key={u.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',marginBottom:'6px'}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+              <div>
+                <div style={{fontSize:'13px'}}>{u.full_name}</div>
+                <div style={{fontSize:'11px',color:C.textMuted}}>{u.medsa_id}</div>
+              </div>
+              <span onClick={()=>offboardingId!==u.id&&offboardUnderwriter(u)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===u.id?'Offboarding…':'Offboard'}</span>
             </div>
-            <span onClick={()=>offboardingId!==u.id&&offboardUnderwriter(u)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===u.id?'Offboarding…':'Offboard'}</span>
+            {u.must_reset_password&&(staffRegenResult?.id===u.id
+              ? <div style={{marginTop:'8px',fontSize:'11px',color:staffRegenResult.error?C.red:C.green}}>{staffRegenResult.error||<>Temp password: <strong>{staffRegenResult.password}</strong> - shown once.</>}</div>
+              : <div onClick={()=>regeneratingStaffId!==u.id&&regenerateStaffPassword('underwriter',u)} style={{marginTop:'6px',fontSize:'11px',color:C.blue,cursor:'pointer'}}>{regeneratingStaffId===u.id?'Generating…':'Not yet claimed - show temp password'}</div>)}
           </div>
         ))}
         {underwriterNotice&&<div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>{underwriterNotice}</div>}
@@ -1778,12 +1808,17 @@ function StaffScreen({ company }) {
         <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>A different role from underwriting - decides whether to pay a submitted claim, in the Claims Portal (/claims-portal), never here.</div>
         {approvers.filter(a=>a.active).length===0&&<div style={{fontSize:'12px',color:C.textMuted,marginBottom:'8px'}}>None yet - claims wait here until someone can review them.</div>}
         {approvers.filter(a=>a.active).map(a=>(
-          <div key={a.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'6px'}}>
-            <div>
-              <div style={{fontSize:'13px'}}>{a.full_name}</div>
-              <div style={{fontSize:'11px',color:C.textMuted}}>{a.medsa_id}</div>
+          <div key={a.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',marginBottom:'6px'}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+              <div>
+                <div style={{fontSize:'13px'}}>{a.full_name}</div>
+                <div style={{fontSize:'11px',color:C.textMuted}}>{a.medsa_id}</div>
+              </div>
+              <span onClick={()=>offboardingId!==a.id&&offboardApprover(a)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===a.id?'Offboarding…':'Offboard'}</span>
             </div>
-            <span onClick={()=>offboardingId!==a.id&&offboardApprover(a)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===a.id?'Offboarding…':'Offboard'}</span>
+            {a.must_reset_password&&(staffRegenResult?.id===a.id
+              ? <div style={{marginTop:'8px',fontSize:'11px',color:staffRegenResult.error?C.red:C.green}}>{staffRegenResult.error||<>Temp password: <strong>{staffRegenResult.password}</strong> - shown once.</>}</div>
+              : <div onClick={()=>regeneratingStaffId!==a.id&&regenerateStaffPassword('claims_approver',a)} style={{marginTop:'6px',fontSize:'11px',color:C.blue,cursor:'pointer'}}>{regeneratingStaffId===a.id?'Generating…':'Not yet claimed - show temp password'}</div>)}
           </div>
         ))}
         {approverNotice&&<div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>{approverNotice}</div>}
