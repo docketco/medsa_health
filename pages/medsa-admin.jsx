@@ -2901,7 +2901,10 @@ function ClinicsTab() {
               {!historyEntries[c.id]&&<div style={{fontSize:'11px',color:C.textMuted}}>Loading…</div>}
               {historyEntries[c.id]&&historyEntries[c.id].length===0&&<div style={{fontSize:'11px',color:C.textMuted}}>No past contracts on file yet.</div>}
               {(historyEntries[c.id]||[]).map(h=>(
-                <div key={h.id} style={{fontSize:'11px',color:C.textSub,padding:'6px 0',borderBottom:`0.5px solid ${C.border}`}}>{h.start_date||'?'} – {h.end_date||'?'}</div>
+                <div key={h.id} style={{fontSize:'11px',color:C.textSub,padding:'6px 0',borderBottom:`0.5px solid ${C.border}`,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                  <span>{h.start_date||'?'} – {h.end_date||'?'}{h.verified_by?` · verified by ${h.verified_by}`:''}</span>
+                  {h.file_path&&<span onClick={()=>viewClinicContract(h.file_path)} style={{color:C.accent||'#2f5dd6',cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>View</span>}
+                </div>
               ))}
             </div>}
             {addStaffId===c.id&&<div style={{marginTop:'8px',background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'12px'}}>
