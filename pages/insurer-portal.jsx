@@ -143,5 +143,11 @@ export default function InsurerPortalPage() {
   )
 
   if (!company) return null
-  return <InsuranceApp company={company} onLogout={handleLogout}/>
+  // sessionToken is only ever kept in this page's own state (never in the
+  // company object /api/insurer/account.js returns) - attached here so
+  // InsuranceApp's own mutating calls (onboarding staff, confirming
+  // renewals/payments, regenerating a temp password) can finally prove
+  // they're really logged in, not just naming an institutionId anyone
+  // with the public anon key could read off Supabase directly.
+  return <InsuranceApp company={{ ...company, sessionToken }} onLogout={handleLogout}/>
 }

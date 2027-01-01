@@ -16,13 +16,20 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
+import { verifyClaimsApproverSession } from '../../../lib/portalSession'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-  const { approverId } = req.body || {}
+  const { approverId, sessionToken } = req.body || {}
   if (!approverId) return res.status(400).json({ status: 'ERROR', message: 'approverId is required.' })
+
+  // Real fix from the security review: approverId alone isn't a secret -
+  // this used to hand over a whole insurer's pending claims (patient
+  // names, amounts, claim types) to anyone who asked.
+  const session = await verifyClaimsApproverSession(supabase, { approverId, sessionToken })
+  if (!session.ok) return res.status(401).json({ status: 'ERROR', message: session.error })
 
   const { data: approver } = await supabase.from('insurance_claims_approvers').select('institution_id, institutions(name)').eq('id', approverId).maybeSingle()
   if (!approver) return res.status(404).json({ status: 'ERROR', message: 'Claims approver not found.' })

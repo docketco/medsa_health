@@ -12,14 +12,20 @@
 
 import { createClient } from '@supabase/supabase-js'
 import { pushPolicyToInsurer } from '../../../lib/pushPolicyToInsurer'
+import { verifyInsurerSession } from '../../../lib/portalSession'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-  const { policyId, institutionId, confirmedByName, paymentReference, proofPath } = req.body || {}
+  const { policyId, institutionId, confirmedByName, paymentReference, proofPath, sessionToken } = req.body || {}
   if (!policyId || !institutionId) return res.status(400).json({ status: 'ERROR', message: 'policyId and institutionId are required.' })
   if (!confirmedByName?.trim()) return res.status(400).json({ status: 'ERROR', message: "Enter who at your company confirmed this - it's kept on the audit record." })
+  // Real fix from the security review: institutionId alone isn't a secret
+  // - this used to let anyone confirm a renewal premium on any insurer's
+  // policy, not just their own.
+  const session = await verifyInsurerSession(supabase, { institutionId, sessionToken })
+  if (!session.ok) return res.status(401).json({ status: 'ERROR', message: session.error })
 
   const { data: policy } = await supabase.from('agent_policies')
     .select('id, institution_id, status, plan_name, inquiry_id, contract_ready_at, patient_signed_at, renewal_terms_confirmed_at, renewal_underwriter_status, insurance_plans(renewal_requires_underwriter_review)')

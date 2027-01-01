@@ -17,17 +17,32 @@ import { createClient } from '@supabase/supabase-js'
 import { assignInquiryToNextAgent } from '../../../lib/agentAssignment'
 import { sendEmail } from '../../../lib/email'
 import { pushPolicyToInsurer } from '../../../lib/pushPolicyToInsurer'
+import { verifyUnderwriterSession, verifyAdminGatePassword } from '../../../lib/portalSession'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-  const { inquiryId, policyId, action, underwriterId, underwriterName, reason, reportNote, reportDoctor, reviewType } = req.body || {}
+  const { inquiryId, policyId, action, underwriterId, underwriterName, reason, reportNote, reportDoctor, reviewType, sessionToken, medsaStaff } = req.body || {}
   if (!inquiryId && !policyId) return res.status(400).json({ status: 'ERROR', message: 'inquiryId or policyId is required.' })
   if (!action) return res.status(400).json({ status: 'ERROR', message: 'action is required.' })
   if (!['approve', 'decline', 'request_report'].includes(action)) return res.status(400).json({ status: 'ERROR', message: 'Invalid action.' })
 
-  const actorType = req.body.medsaStaff ? 'medsa_staff' : 'underwriter'
+  // Real fix from the security review: underwriterId alone isn't a secret
+  // (anon can read it straight off insurance_underwriters) - this used to
+  // let anyone approve/decline any pending application, policy or renewal
+  // with no login at all. medsaStaff is the one legitimate caller with no
+  // underwriterId of its own (medsa-admin handling a delegated insurer's
+  // queue) - gated the same way /api/admin/* already is.
+  let session = null
+  if (medsaStaff) {
+    if (!verifyAdminGatePassword(req)) return res.status(401).json({ status: 'ERROR', message: 'Not authorized for Medsa-staff review.' })
+  } else {
+    session = await verifyUnderwriterSession(supabase, { underwriterId, sessionToken })
+    if (!session.ok) return res.status(401).json({ status: 'ERROR', message: session.error })
+  }
+
+  const actorType = medsaStaff ? 'medsa_staff' : 'underwriter'
   const nowIso = new Date().toISOString()
 
   // ── Renewal review (item 5) - a decision on an already-active policy's
@@ -35,8 +50,11 @@ export default async function handler(req, res) {
   // underwriter_submitted_at stay untouched). ──────────────────────────────
   if (policyId && reviewType === 'renewal') {
     if (action === 'request_report') return res.status(400).json({ status: 'ERROR', message: 'request_report only applies to an application, not a renewal.' })
-    const { data: policy } = await supabase.from('agent_policies').select('id, renewal_underwriter_status, patient_name, plan_name').eq('id', policyId).maybeSingle()
+    const { data: policy } = await supabase.from('agent_policies').select('id, institution_id, renewal_underwriter_status, patient_name, plan_name').eq('id', policyId).maybeSingle()
     if (!policy) return res.status(404).json({ status: 'ERROR', message: 'Policy not found.' })
+    // agent_policies.institution_id is a direct FK, unlike plan_inquiries
+    // below - real ownership check, not just "is this a valid session".
+    if (session && policy.institution_id !== session.institutionId) return res.status(403).json({ status: 'ERROR', message: "This isn't one of your company's policies." })
     if (policy.renewal_underwriter_status !== 'pending') return res.status(400).json({ status: 'ERROR', message: 'This renewal is no longer pending review.' })
 
     if (action === 'approve') {
@@ -63,8 +81,9 @@ export default async function handler(req, res) {
   // ── Policy approval (agent-written policy, submitted for sign-off) ──────
   if (policyId) {
     if (action === 'request_report') return res.status(400).json({ status: 'ERROR', message: 'request_report only applies to an application, not a policy.' })
-    const { data: policy } = await supabase.from('agent_policies').select('id, inquiry_id, underwriter_status, patient_name, plan_name').eq('id', policyId).maybeSingle()
+    const { data: policy } = await supabase.from('agent_policies').select('id, institution_id, inquiry_id, underwriter_status, patient_name, plan_name').eq('id', policyId).maybeSingle()
     if (!policy) return res.status(404).json({ status: 'ERROR', message: 'Policy not found.' })
+    if (session && policy.institution_id !== session.institutionId) return res.status(403).json({ status: 'ERROR', message: "This isn't one of your company's policies." })
     if (policy.underwriter_status !== 'pending') return res.status(400).json({ status: 'ERROR', message: 'This policy is no longer pending review.' })
 
     if (action === 'approve') {
@@ -126,6 +145,14 @@ export default async function handler(req, res) {
   // ── Application / self-declare case (plan_inquiries) ─────────────────────
   const { data: inquiry } = await supabase.from('plan_inquiries').select('id, underwriter_status, mode, plan_id, insurance_plans(company_name, plan_name)').eq('id', inquiryId).maybeSingle()
   if (!inquiry) return res.status(404).json({ status: 'ERROR', message: 'Inquiry not found.' })
+  // plan_inquiries carries no institution_id FK at all (only a plan's free-
+  // text company_name) - same company_name match list_queue.js already
+  // uses to scope a queue, reused here so a real session still can't
+  // decide a case outside their own insurer.
+  if (session) {
+    const { data: ownCompany } = await supabase.from('insurance_companies').select('name').eq('institution_ref_id', session.institutionId).maybeSingle()
+    if (!ownCompany || ownCompany.name !== inquiry.insurance_plans?.company_name) return res.status(403).json({ status: 'ERROR', message: "This isn't one of your company's cases." })
+  }
   if (inquiry.underwriter_status !== 'pending') return res.status(400).json({ status: 'ERROR', message: 'This case is no longer pending review.' })
 
   if (action === 'approve') {

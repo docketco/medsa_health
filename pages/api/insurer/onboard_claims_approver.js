@@ -12,6 +12,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { sendEmail } from '../../../lib/email'
 import { generateTempPassword } from '../../../lib/tempPassword'
+import { verifyInsurerSession } from '../../../lib/portalSession'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
@@ -21,10 +22,15 @@ function generateMedsaId(prefix) {
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-  const { fullName, email, institutionId } = req.body || {}
+  const { fullName, email, institutionId, sessionToken } = req.body || {}
   if (!fullName?.trim() || !email?.trim() || !institutionId) {
     return res.status(400).json({ status: 'ERROR', message: 'fullName, email and institutionId are required.' })
   }
+  // Real fix from the security review: same as onboard_underwriter.js -
+  // institutionId alone isn't a secret, so this used to let anyone
+  // onboard a rogue claims approver for any real insurer.
+  const session = await verifyInsurerSession(supabase, { institutionId, sessionToken })
+  if (!session.ok) return res.status(401).json({ status: 'ERROR', message: session.error })
 
   const { data: existing } = await supabase.from('insurance_claims_approvers').select('id').ilike('email', email.trim()).maybeSingle()
   if (existing) return res.status(400).json({ status: 'ERROR', message: 'A claims approver account already exists for this email.' })
