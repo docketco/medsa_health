@@ -8,7 +8,10 @@
 // API integration and confirmed payment terms - a partnered insurer gets
 // real plan listings and client-profile access, so it doesn't get
 // activated on a single click any more than a TPA clinic does (see
-// activate_tpa_clinic.js).
+// activate_tpa_clinic.js). Also now gated on the subscription itself:
+// bank transfer only (no Stripe), and the first month's transfer has to
+// actually be marked received before this will issue a login - payment
+// comes first, not after.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { createClient } from '@supabase/supabase-js'
@@ -34,6 +37,13 @@ export default async function handler(req, res) {
   // possible yet either - same "can't skip a real step" reasoning as the
   // 3 checkpoints above.
   if (!pending.subscription_fee_hkd_monthly) missing.push('subscription price')
+  // Per your call: receive payment first, not bill-after-activating. The
+  // platform subscription is bank transfer only now (no Stripe) - this
+  // requires the first month's transfer to actually be marked received
+  // (medsa-admin's markBankTransferReceived) before a login ever gets
+  // issued, same as the real checkpoints above rather than something
+  // collected afterward through the insurer's own Payments tab.
+  if (pending.subscription_status !== 'active') missing.push("first month's payment (mark the bank transfer received)")
   if (missing.length) return res.status(400).json({ status: 'ERROR', message: `Cannot activate yet - still missing: ${missing.join(', ')}.` })
 
   const { data: company, error: updErr } = await supabase.from('insurance_companies')

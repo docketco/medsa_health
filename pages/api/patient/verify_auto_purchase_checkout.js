@@ -1,6 +1,6 @@
 // pages/api/patient/verify_auto_purchase_checkout.js
 // ─────────────────────────────────────────────────────────────────────────────
-// Same bug class as verify_subscription_checkout.js/verify_sponsor_checkout.js,
+// Same bug class as verify_sponsor_checkout.js/verify_guardian_checkout.js,
 // found live-testing this flow specifically: complete_auto_purchase.js's
 // self-serve Stripe path only ever creates the policy from the
 // checkout.session.completed webhook, which is confirmed not firing in

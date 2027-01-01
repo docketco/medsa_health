@@ -4,10 +4,12 @@
 // default JSON body parser is disabled below. Configure this URL
 // (https://medsa.health/api/webhooks/stripe) as a webhook endpoint in
 // the Stripe Dashboard listening for checkout.session.completed,
-// customer.subscription.created/updated/deleted, invoice.payment_failed,
-// and invoice.payment_succeeded (the last three are what drive the
-// monthly self-serve premium's grace-period/lapse handling below), and
-// set STRIPE_WEBHOOK_SECRET in Vercel to the signing secret it gives you.
+// customer.subscription.deleted, invoice.payment_failed, and
+// invoice.payment_succeeded (these last three drive the monthly
+// self-serve patient premium's grace-period/lapse handling below - the
+// insurer platform subscription is bank transfer only now, no Stripe
+// event needed for it), and set STRIPE_WEBHOOK_SECRET in Vercel to the
+// signing secret it gives you.
 import { createClient } from '@supabase/supabase-js'
 import Stripe from 'stripe'
 import { createAutoPurchasePolicy } from '../../../lib/completeAutoPurchase'
@@ -41,28 +43,14 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: `Webhook signature verification failed: ${err.message}` })
   }
 
-  // Keeps insurance_companies.subscription_status in sync with the real
-  // Stripe subscription - this is Medsa's actual revenue now (a flat
-  // monthly platform fee), so a lapsed/cancelled card needs to show up
-  // here, not just silently stop billing.
-  if (event.type === 'customer.subscription.created' || event.type === 'customer.subscription.updated') {
-    const sub = event.data.object
-    const companyId = sub.metadata?.company_id
-    if (companyId) {
-      const status = sub.status === 'active' || sub.status === 'trialing' ? 'active'
-        : sub.status === 'past_due' || sub.status === 'unpaid' ? 'past_due' : 'canceled'
-      // current_period_end is what actually answers "active until when" -
-      // a monthly subscription auto-renews rather than having a fixed
-      // term, so this is really "next renewal date," not an expiry the
-      // insurer chose a length for - shown that way in the UI.
-      const periodEnd = sub.current_period_end ? new Date(sub.current_period_end * 1000).toISOString() : null
-      await supabase.from('insurance_companies').update({ subscription_status: status, stripe_subscription_id: sub.id, subscription_current_period_end: periodEnd }).eq('id', companyId)
-    }
-  }
+  // Per your call: no Stripe for the insurer platform subscription any
+  // more - it's bank transfer only, tracked manually in medsa-admin
+  // (markBankTransferReceived). The insurance_companies-keyed
+  // customer.subscription.created/updated handling that used to live
+  // here is gone; customer.subscription.deleted below is now purely
+  // about the patient auto-purchase premium subscriptions.
   if (event.type === 'customer.subscription.deleted') {
     const sub = event.data.object
-    const companyId = sub.metadata?.company_id
-    if (companyId) await supabase.from('insurance_companies').update({ subscription_status: 'canceled' }).eq('id', companyId)
     // Real life: a monthly-billed policy's recurring premium stopped
     // clearing, Stripe's own retry schedule (Smart Retries) exhausted,
     // and Stripe cancelled the subscription - this is the actual lapse

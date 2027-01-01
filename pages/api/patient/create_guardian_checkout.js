@@ -1,8 +1,8 @@
 // pages/api/patient/create_guardian_checkout.js
 // ─────────────────────────────────────────────────────────────────────────────
-// Medsa Guardian - a real Stripe Subscription, direct to Medsa, same "no
-// Connect destination" shape as insurer/start_subscription.js since this
-// is Medsa's own revenue, not money passing through to anyone else.
+// Medsa Guardian - a real Stripe Subscription, direct to Medsa, with no
+// Connect destination since this is Medsa's own revenue, not money
+// passing through to anyone else.
 // Package covers up to GUARDIAN_PACKAGE_SIZE linked dependents;
 // GUARDIAN_ADDON_PER_HEAD_HKD (confirmed) bills every dependent beyond
 // that as its own separate annual line item, computed from the real

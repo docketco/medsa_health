@@ -1,8 +1,9 @@
 // pages/api/patient/verify_guardian_checkout.js
 // ─────────────────────────────────────────────────────────────────────────────
-// Same pattern as insurer/verify_subscription_checkout.js - checks the real
-// Stripe session/subscription directly on return rather than trusting the
-// webhook, which is confirmed unreliable elsewhere in this app. This only
+// Checks the real Stripe session/subscription directly on return rather
+// than trusting the webhook, which is confirmed unreliable elsewhere in
+// this app (same pattern used by verify_sponsor_checkout.js and
+// verify_auto_purchase_checkout.js). This only
 // fires for a NEW Checkout Session (first signup, or re-subscribing after a
 // full lapse) - an automatic annual renewal never creates a new session, so
 // cron/guardian_expiry_reminders.js is what keeps expires_at current after
