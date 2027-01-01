@@ -891,9 +891,6 @@ function PartnersTab() {
   const [auditLogOpenId, setAuditLogOpenId] = useState(null)
   const [auditLogEntries, setAuditLogEntries] = useState({})
   const [auditLogLoading, setAuditLogLoading] = useState(null)
-  const [startingSubscriptionId, setStartingSubscriptionId] = useState(null)
-  const [subscriptionCheckoutUrl, setSubscriptionCheckoutUrl] = useState(null)
-  const [refreshingSubscriptionId, setRefreshingSubscriptionId] = useState(null)
 
   const [uploadError, setUploadError] = useState(null)
 
@@ -1031,25 +1028,6 @@ function PartnersTab() {
     }
   }
 
-  // Creates the Stripe Checkout link for this insurer's monthly platform
-  // subscription - shown here to send to their billing contact, since
-  // it's their card that pays it, not Medsa's.
-  async function startSubscription(company) {
-    setStartingSubscriptionId(company.id)
-    setSubscriptionCheckoutUrl(null)
-    try {
-      const res = await fetch('/api/admin/start_insurer_subscription', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ companyId: company.id }),
-      })
-      const data = await res.json()
-      if (data.status === 'CREATED') setSubscriptionCheckoutUrl({ id: company.id, url: data.checkoutUrl })
-      else if (data.message) setSubscriptionCheckoutUrl({ id: company.id, error: data.message })
-    } finally {
-      setStartingSubscriptionId(null)
-    }
-  }
-
   async function toggleAuditLog(company) {
     if (auditLogOpenId === company.id) { setAuditLogOpenId(null); return }
     setAuditLogOpenId(company.id)
@@ -1064,39 +1042,20 @@ function PartnersTab() {
     }
   }
 
-  async function toggleStripePayments(company) {
-    await supabase.from('insurance_companies').update({ stripe_payments_enabled: !company.stripe_payments_enabled }).eq('id', company.id)
-    load()
-  }
-
-  // Bank transfer is deliberately not integrated with anything - Medsa
-  // arranges the wire directly with the insurer's billing contact outside
-  // this app, then confirms receipt here. Advances a month at a time,
-  // same cadence a card subscription renews at, so the "Active until"
-  // display means the same thing regardless of how they pay.
+  // Per your call: no Stripe for this at all - the platform subscription is
+  // billed by bank transfer only, arranged directly with the insurer's
+  // billing contact outside this app. This is the one mechanism that
+  // tracks it: advances a month at a time, and (since approveInsurer now
+  // requires subscription_status==='active' before it'll issue a login)
+  // this is also what the admin uses to record that the FIRST month's
+  // transfer actually landed, before this insurer ever gets a login -
+  // receive payment first, not bill-after-activating.
   async function markBankTransferReceived(company) {
     const until = new Date(); until.setMonth(until.getMonth() + 1)
     await supabase.from('insurance_companies').update({
       subscription_status: 'active', subscription_payment_method: 'bank', subscription_current_period_end: until.toISOString(),
     }).eq('id', company.id)
     load()
-  }
-
-  // Pulls the real status/renewal date straight from Stripe - doesn't rely
-  // on the webhook alone, since there's no on-screen way to tell whether it
-  // actually fired (and the webhook signing secret has genuinely been wrong
-  // before, silently).
-  async function refreshSubscriptionStatus(company) {
-    setRefreshingSubscriptionId(company.id)
-    try {
-      await fetch('/api/admin/refresh_subscription_status', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ companyId: company.id }),
-      })
-      load()
-    } finally {
-      setRefreshingSubscriptionId(null)
-    }
   }
 
   // Self-serve signup (/insurer-signup) and this page's own "Onboard a
@@ -1233,10 +1192,23 @@ function PartnersTab() {
               {c.newInquiries>0&&<span onClick={()=>setManagingPlansFor(c)} style={{fontSize:'10px',padding:'3px 9px',borderRadius:'20px',background:C.amberLight,color:C.amber,fontWeight:600,cursor:'pointer',whiteSpace:'nowrap'}}>{c.newInquiries} new inquir{c.newInquiries===1?'y':'ies'}</span>}
             </div>
           </div>
-          {c.status==='pending'&&<div style={{marginBottom:'8px'}}>
+          {c.status==='pending'&&(()=>{
+            // Per your call: receive payment first, not bill-after-
+            // activating - the platform subscription's first bank
+            // transfer (see markBankTransferReceived below) now has to
+            // actually land, same as the other 3 real checkpoints, before
+            // this button will issue a login. approve_insurer.js enforces
+            // the same 4 checks server-side.
+            const notReady = !c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at||!c.subscription_fee_hkd_monthly||c.subscription_status!=='active'
+            return (
+          <div style={{marginBottom:'8px'}}>
             <PartnerChecklist entity={c} entityType="insurer" onChanged={load}/>
-            <button onClick={()=>approveInsurer(c)} disabled={approvingId===c.id||!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at} style={{width:'100%',padding:'10px',background:(!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at)?C.card:C.amber,color:(!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at)?C.textMuted:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:(!c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at)?'not-allowed':'pointer'}}>{approvingId===c.id?'Approving…':'Approve & activate - issues login'}</button>
-          </div>}
+            <button onClick={()=>approveInsurer(c)} disabled={approvingId===c.id||notReady} style={{width:'100%',padding:'10px',background:notReady?C.card:C.amber,color:notReady?C.textMuted:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:notReady?'not-allowed':'pointer'}}>{approvingId===c.id?'Approving…':'Approve & activate - issues login'}</button>
+            {notReady&&(!c.subscription_fee_hkd_monthly||c.subscription_status!=='active')&&c.contract_signed_at&&c.integration_configured_at&&c.payment_confirmed_at&&
+              <div style={{fontSize:'11px',color:C.textMuted,marginTop:'6px'}}>Still needs: {!c.subscription_fee_hkd_monthly?'a subscription fee set':'this month\'s bank transfer marked received'} below.</div>}
+          </div>
+            )
+          })()}
           {/* Not persisted anywhere (plaintext temp passwords aren't safe
               to store on a table anon can read from) - instead this stays
               available the whole time the account is unclaimed, not just
@@ -1283,27 +1255,13 @@ function PartnersTab() {
             <span style={{fontSize:'10px',padding:'2px 8px',borderRadius:'20px',fontWeight:600,background:c.subscription_status==='active'?C.greenLight:c.subscription_status==='past_due'?C.amberLight:C.card,color:c.subscription_status==='active'?C.green:c.subscription_status==='past_due'?C.amber:C.textMuted}}>
               {c.subscription_status==='active'?'Subscription active':c.subscription_status==='past_due'?'Payment past due':c.subscription_status==='canceled'?'Cancelled':'No subscription yet'}
             </span>
-            {c.stripe_subscription_id&&<span onClick={()=>refreshSubscriptionStatus(c)} style={{fontSize:'11px',color:C.green,cursor:'pointer'}}>{refreshingSubscriptionId===c.id?'Refreshing…':'↻ Refresh status'}</span>}
           </div>
-          {/* A monthly subscription auto-renews rather than having a fixed
-              term the insurer picked a length for - this is really "next
-              renewal date," shown that way rather than as a chosen expiry,
-              since Stripe (not us) advances it every successful charge. */}
+          {/* Bank transfer only now (per your call, no Stripe) - there's no
+              auto-renewing billing system advancing this on its own, so
+              "Active until" means "through the month Medsa last confirmed
+              a transfer for," not a real auto-renewal. */}
           {c.subscription_status==='active'&&c.subscription_current_period_end&&
-            <div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>Active until {new Date(c.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews automatically unless cancelled.</div>}
-          {/* Deliberately separate from the checkpoints above - a signed
-              contract doesn't by itself mean the insurer should see any
-              payment UI. Medsa flips this on once ready, and only then does
-              the insurer's own Payments tab unlock (subscription + Connect,
-              choosing bank transfer or card themselves). */}
-          <div style={{display:'flex',alignItems:'center',gap:'8px',marginBottom:'6px',flexWrap:'wrap'}}>
-            <div style={{fontSize:'11px',color:C.textSub,flexShrink:0}}>Allow Stripe payments (unlocks their Payments tab):</div>
-            <button onClick={()=>toggleStripePayments(c)} disabled={!c.contract_signed_at}
-              style={{padding:'4px 10px',fontSize:'11px',fontWeight:600,border:'none',borderRadius:'6px',cursor:c.contract_signed_at?'pointer':'not-allowed',background:c.stripe_payments_enabled?C.green:C.card,color:c.stripe_payments_enabled?'#fff':C.textMuted}}>
-              {c.stripe_payments_enabled?'✓ Enabled':'Off'}
-            </button>
-            {!c.contract_signed_at&&<span style={{fontSize:'10px',color:C.textMuted}}>Needs a signed contract first</span>}
-          </div>
+            <div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>Paid through {new Date(c.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next month's transfer.</div>}
           {/* Underwriting is always the insurer's own call, made through
               their own login (/underwriter-portal) - never Medsa's.
               underwriting_delegated_to_medsa stays false for every
@@ -1326,21 +1284,10 @@ function PartnersTab() {
               ))}
             </div>}
           </div>
-          {c.subscription_payment_method&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Insurer chose: {c.subscription_payment_method==='bank'?'bank transfer':'card (3.5% surcharge applied)'}</div>}
-          {c.subscription_status!=='active'&&c.subscription_payment_method==='bank'&&
-            <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Mark this month's bank transfer received</button>}
-          {c.subscription_status==='active'&&c.subscription_payment_method==='bank'&&
+          {c.subscription_status!=='active'&&c.subscription_fee_hkd_monthly&&
+            <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Mark {c.status==='pending'?"first month's":"this month's"} bank transfer received</button>}
+          {c.subscription_status==='active'&&
             <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'6px',background:C.card,border:'none',borderRadius:'8px',fontSize:'11px',cursor:'pointer'}}>Advance another month (next transfer received)</button>}
-          {c.subscription_status!=='active'&&<div style={{marginBottom:'8px'}}>
-            <button onClick={()=>startSubscription(c)} disabled={startingSubscriptionId===c.id || !c.subscription_fee_hkd_monthly}
-              style={{padding:'6px 12px',fontSize:'11px',fontWeight:600,border:'none',borderRadius:'6px',cursor:c.subscription_fee_hkd_monthly?'pointer':'not-allowed',background:c.subscription_fee_hkd_monthly?C.navy:C.card,color:c.subscription_fee_hkd_monthly?'#fff':C.textMuted}}>
-              {startingSubscriptionId===c.id?'Creating link…':'Or create a card checkout link yourself (e.g. to walk them through it live)'}
-            </button>
-            {subscriptionCheckoutUrl?.id===c.id&&subscriptionCheckoutUrl.url&&
-              <div style={{marginTop:'6px',fontSize:'11px',background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'8px 10px',wordBreak:'break-all'}}>Send this to {c.contact_email||'their billing contact'} to complete: <a href={subscriptionCheckoutUrl.url} target="_blank" rel="noreferrer">{subscriptionCheckoutUrl.url}</a></div>}
-            {subscriptionCheckoutUrl?.id===c.id&&subscriptionCheckoutUrl.error&&
-              <div style={{marginTop:'6px',fontSize:'11px',color:C.red}}>{subscriptionCheckoutUrl.error}</div>}
-          </div>}
           {renewingId===c.id
             ? <div style={{marginBottom:'8px'}}>
                 <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Same as onboarding: new expiry date, the new signed contract itself, and who signed it - all three, every renewal.</div>

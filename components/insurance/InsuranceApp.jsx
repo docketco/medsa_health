@@ -2232,107 +2232,36 @@ export function InsuranceAdminClaimsLog({ onOpenClaim, company }) {
 // want to deal with Stripe on that side at all, just a confirming
 // mechanism once the money has actually landed in the insurer's own
 // system. See the payment-confirmation API work instead.)
+// Per your call: no Stripe for the platform subscription any more - bank
+// transfer only, arranged directly with the insurer's billing contact and
+// confirmed on medsa-admin's side (markBankTransferReceived), which is
+// also now what gates approve_insurer.js issuing a login at all - receive
+// payment first, not bill-after-activating. By the time an insurer can
+// ever sign in, the first month's transfer has already been confirmed, so
+// this screen is read-only status, not something they act on.
 function PaymentsManager({ company }) {
   const [status,setStatus]=useState(null)
   const [loading,setLoading]=useState(true)
-  const [subscriptionNotice,setSubscriptionNotice]=useState(null)
-  const [startingCard,setStartingCard]=useState(false)
-  const [choosingBank,setChoosingBank]=useState(false)
-  const [returnNotice,setReturnNotice]=useState(null)
-
-  // Real bug found live-testing (same root cause as SponsoredListings'
-  // own verify-on-return effect above): stripe_subscription_id was only
-  // ever set by the checkout.session.completed webhook, which is
-  // confirmed not firing - so a real, successful card payment redirected
-  // back here to an account still reading "Not started," which then let
-  // the insurer try to pay again. Verifies the real Stripe session
-  // directly instead, same pattern as sponsorship.
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    const sessionId = params.get('session_id')
-    if (params.get('subscription') === '1' && sessionId) {
-      fetch('/api/insurer/verify_subscription_checkout', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ sessionId }),
-      }).then(r=>r.json()).then(data => {
-        if (data.status === 'OK') { setReturnNotice({ ok: true, text: 'Payment confirmed - your subscription is active.' }); load() }
-        else if (data.status === 'NOT_PAID') setReturnNotice({ ok: false, text: `Payment didn't complete (status: ${data.paymentStatus}) - nothing was charged.` })
-        else setReturnNotice({ ok: false, text: data.message || 'Could not verify this payment - contact Medsa with your payment confirmation.' })
-      }).catch(() => setReturnNotice({ ok: false, text: 'Could not reach Medsa to verify this payment - contact Medsa with your payment confirmation.' }))
-      window.history.replaceState({}, '', window.location.pathname)
-    } else if (params.get('subscription_cancelled') === '1') {
-      setReturnNotice({ ok: false, text: 'Checkout was cancelled - nothing was charged.' })
-      window.history.replaceState({}, '', window.location.pathname)
-    }
-  }, [])
 
   async function load() {
     setLoading(true)
     const { data } = await supabase.from('insurance_companies')
-      .select('subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end, subscription_payment_method, stripe_payments_enabled, stripe_subscription_id')
+      .select('subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end')
       .eq('id', company.id).maybeSingle()
     setStatus(data)
     setLoading(false)
   }
   useEffect(() => { load() }, [company.id])
 
-  // Choosing bank transfer doesn't touch Stripe at all - Medsa arranges the
-  // wire directly and confirms receipt on their side (see medsa-admin's
-  // "Mark bank transfer received"). Recording the choice here just tells
-  // Medsa which conversation to have, and stops this screen re-asking.
-  async function chooseBankTransfer() {
-    setChoosingBank(true)
-    try {
-      await supabase.from('insurance_companies').update({ subscription_payment_method: 'bank' }).eq('id', company.id)
-      await load()
-    } finally { setChoosingBank(false) }
-  }
-
-  async function chooseCard() {
-    setStartingCard(true); setSubscriptionNotice(null)
-    try {
-      const res = await fetch('/api/insurer/start_subscription', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ companyId: company.id }),
-      })
-      const data = await res.json()
-      if (data.status === 'CREATED') window.location.href = data.checkoutUrl
-      else setSubscriptionNotice(data.message || 'Could not start checkout.')
-    } finally { setStartingCard(false) }
-  }
-
-  // The customer.subscription.updated webhook can lag, or (as found
-  // live-testing) be pointed at a stale signing secret with no on-screen
-  // way to tell - this re-checks Stripe directly on load too.
-  useEffect(() => {
-    if (!status?.stripe_subscription_id) return
-    fetch('/api/admin/refresh_subscription_status', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ companyId: company.id }),
-    }).then(()=>load()).catch(()=>{})
-  }, [status?.stripe_subscription_id])
-
   if (loading || !status) return <div style={{padding:'40px 24px',textAlign:'center',color:C.textMuted,fontSize:'13px'}}>Loading…</div>
-
-  // Deliberate gate, separate from having a login at all - Medsa turns this
-  // on once the contract is signed and they're ready for this account to
-  // touch real money. Nothing below is reachable until then.
-  if (!status.stripe_payments_enabled) {
-    return (
-      <div style={{padding:'40px 24px',textAlign:'center'}}>
-        <div style={{fontSize:'13px',color:C.textSub,maxWidth:360,margin:'0 auto',lineHeight:1.6}}>Payments aren't enabled for your account yet - Medsa turns this on once your contract is signed. Contact your Medsa representative if you're expecting this to be active.</div>
-      </div>
-    )
-  }
 
   const subscriptionSettled = status.subscription_status === 'active'
 
   return (
     <div style={{padding:'16px 20px'}}>
-      {returnNotice&&<div style={{marginBottom:'16px',padding:'12px 14px',borderRadius:'10px',fontSize:'12px',lineHeight:1.5,background:returnNotice.ok?C.greenXLight:C.redLight,border:`0.5px solid ${returnNotice.ok?C.green:C.red}`,color:returnNotice.ok?C.green:C.red}}>{returnNotice.text}</div>}
       <Card style={{padding:'16px 18px',marginBottom:'16px'}}>
         <div style={{fontSize:'14px',fontWeight:700,marginBottom:'4px'}}>Medsa platform subscription</div>
-        <div style={{fontSize:'12px',color:C.textSub,marginBottom:'10px'}}>Medsa's own revenue is a flat monthly fee for platform access - not a per-case or commission-shaped charge.</div>
+        <div style={{fontSize:'12px',color:C.textSub,marginBottom:'10px'}}>Medsa's own revenue is a flat monthly fee for platform access - not a per-case or commission-shaped charge. Billed by bank transfer, arranged directly with your billing contact - nothing to do on this screen.</div>
         <div style={{display:'flex',alignItems:'center',gap:'8px'}}>
           <div style={{fontSize:'16px',fontWeight:700}}>{status.subscription_fee_hkd_monthly ? `HK$${status.subscription_fee_hkd_monthly}/mo` : 'Not set yet'}</div>
           <span style={{fontSize:'10px',padding:'3px 9px',borderRadius:'20px',fontWeight:600,background:subscriptionSettled?C.greenLight:status.subscription_status==='past_due'?C.amberLight:C.card,color:subscriptionSettled?C.green:status.subscription_status==='past_due'?C.amber:C.textMuted}}>
@@ -2340,27 +2269,9 @@ function PaymentsManager({ company }) {
           </span>
         </div>
         {subscriptionSettled&&status.subscription_current_period_end&&
-          <div style={{fontSize:'11px',color:C.textSub,marginTop:'6px'}}>{status.subscription_payment_method==='bank'?'Paid by bank transfer - r':'R'}enews {new Date(status.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}{status.subscription_payment_method==='bank'?', once Medsa confirms next month\'s transfer.':' - billed automatically, no action needed.'}</div>}
-
-        {/* Real gap this closes: this used to only ever show medsa-admin's
-            own "create a link and send it to them" flow - the insurer had
-            no way to start paying themselves. Choosing bank transfer here
-            doesn't touch Stripe at all (Medsa arranges the wire directly);
-            choosing card goes straight to a real Checkout session, with a
-            flat 3.5% surcharge covering Stripe's own processing cost -
-            bank transfer carries none. */}
-        {!subscriptionSettled&&!status.subscription_payment_method&&status.subscription_fee_hkd_monthly&&<div style={{marginTop:'12px',paddingTop:'12px',borderTop:`0.5px solid ${C.border}`}}>
-          <div style={{fontSize:'12px',color:C.textSub,marginBottom:'8px'}}>How would you like to pay?</div>
-          <div style={{display:'flex',gap:'8px'}}>
-            <button onClick={chooseBankTransfer} disabled={choosingBank} style={{flex:1,padding:'10px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{choosingBank?'…':'Bank transfer'}</button>
-            <button onClick={chooseCard} disabled={startingCard} style={{flex:1,padding:'10px',background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{startingCard?'Opening Stripe…':`Card - HK$${(status.subscription_fee_hkd_monthly*1.035).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})} (+3.5%)`}</button>
-          </div>
-        </div>}
-        {!subscriptionSettled&&status.subscription_payment_method==='bank'&&
-          <div style={{marginTop:'12px',padding:'10px 12px',background:C.cream,borderRadius:'8px',fontSize:'12px',color:C.textSub}}>Bank transfer selected - Medsa will contact your billing contact directly with transfer details. This screen updates once Medsa confirms it's received.</div>}
-        {!subscriptionSettled&&status.subscription_payment_method==='card'&&
-          <button onClick={chooseCard} disabled={startingCard} style={{width:'100%',marginTop:'12px',padding:'10px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{startingCard?'Opening Stripe…':`Pay HK$${(status.subscription_fee_hkd_monthly*1.035).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})} by card`}</button>}
-        {subscriptionNotice&&<div style={{marginTop:'10px',fontSize:'11px',color:C.red}}>{subscriptionNotice}</div>}
+          <div style={{fontSize:'11px',color:C.textSub,marginTop:'6px'}}>Paid through {new Date(status.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next month's transfer.</div>}
+        {!subscriptionSettled&&
+          <div style={{marginTop:'12px',padding:'10px 12px',background:C.cream,borderRadius:'8px',fontSize:'12px',color:C.textSub}}>Medsa will contact your billing contact directly with transfer details. This screen updates once Medsa confirms it's received.</div>}
       </Card>
     </div>
   )
