@@ -2240,11 +2240,7 @@ export function InsuranceAdminClaimsLog({ onOpenClaim, company }) {
 // gates approve_insurer.js issuing a login at all - receive payment
 // first, not bill-after-activating. By the time an insurer can ever sign
 // in, the first year's transfer has already been confirmed, so this
-// screen is read-only status, not something they act on. (The
-// subscription_fee_hkd_monthly/subscription_status/
-// subscription_current_period_end column names are legacy from the
-// Stripe-subscription design this replaced - they hold the real annual
-// fee/status/paid-through-date now; a rename is pending.)
+// screen is read-only status, not something they act on.
 function PaymentsManager({ company }) {
   const [status,setStatus]=useState(null)
   const [loading,setLoading]=useState(true)
@@ -2252,7 +2248,7 @@ function PaymentsManager({ company }) {
   async function load() {
     setLoading(true)
     const { data } = await supabase.from('insurance_companies')
-      .select('subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end')
+      .select('platform_fee_hkd_annual, platform_fee_status, platform_fee_paid_through')
       .eq('id', company.id).maybeSingle()
     setStatus(data)
     setLoading(false)
@@ -2261,7 +2257,7 @@ function PaymentsManager({ company }) {
 
   if (loading || !status) return <div style={{padding:'40px 24px',textAlign:'center',color:C.textMuted,fontSize:'13px'}}>Loading…</div>
 
-  const subscriptionSettled = status.subscription_status === 'active'
+  const feePaid = status.platform_fee_status === 'active'
 
   return (
     <div style={{padding:'16px 20px'}}>
@@ -2269,14 +2265,14 @@ function PaymentsManager({ company }) {
         <div style={{fontSize:'14px',fontWeight:700,marginBottom:'4px'}}>Medsa platform fee</div>
         <div style={{fontSize:'12px',color:C.textSub,marginBottom:'10px'}}>Medsa's own revenue is a flat annual platform fee, set in your signed contract - not a per-case or commission-shaped charge. Billed by bank transfer, arranged directly with your billing contact - nothing to do on this screen.</div>
         <div style={{display:'flex',alignItems:'center',gap:'8px'}}>
-          <div style={{fontSize:'16px',fontWeight:700}}>{status.subscription_fee_hkd_monthly ? `HK$${status.subscription_fee_hkd_monthly}/yr` : 'Not set yet'}</div>
-          <span style={{fontSize:'10px',padding:'3px 9px',borderRadius:'20px',fontWeight:600,background:subscriptionSettled?C.greenLight:status.subscription_status==='past_due'?C.amberLight:C.card,color:subscriptionSettled?C.green:status.subscription_status==='past_due'?C.amber:C.textMuted}}>
-            {subscriptionSettled?'Paid':status.subscription_status==='past_due'?'Payment past due':status.subscription_status==='canceled'?'Cancelled':'Not started'}
+          <div style={{fontSize:'16px',fontWeight:700}}>{status.platform_fee_hkd_annual ? `HK$${status.platform_fee_hkd_annual}/yr` : 'Not set yet'}</div>
+          <span style={{fontSize:'10px',padding:'3px 9px',borderRadius:'20px',fontWeight:600,background:feePaid?C.greenLight:status.platform_fee_status==='past_due'?C.amberLight:C.card,color:feePaid?C.green:status.platform_fee_status==='past_due'?C.amber:C.textMuted}}>
+            {feePaid?'Paid':status.platform_fee_status==='past_due'?'Payment past due':status.platform_fee_status==='canceled'?'Cancelled':'Not started'}
           </span>
         </div>
-        {subscriptionSettled&&status.subscription_current_period_end&&
-          <div style={{fontSize:'11px',color:C.textSub,marginTop:'6px'}}>Paid through {new Date(status.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next year's transfer.</div>}
-        {!subscriptionSettled&&
+        {feePaid&&status.platform_fee_paid_through&&
+          <div style={{fontSize:'11px',color:C.textSub,marginTop:'6px'}}>Paid through {new Date(status.platform_fee_paid_through).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next year's transfer.</div>}
+        {!feePaid&&
           <div style={{marginTop:'12px',padding:'10px 12px',background:C.cream,borderRadius:'8px',fontSize:'12px',color:C.textSub}}>Medsa will contact your billing contact directly with transfer details. This screen updates once Medsa confirms it's received.</div>}
       </Card>
     </div>

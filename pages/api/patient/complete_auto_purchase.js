@@ -17,9 +17,8 @@
 //    once Stripe confirms payment, via the webhook.
 //
 // Either way, Medsa's own revenue is the flat, contracted annual platform
-// fee (insurance_companies.subscription_fee_hkd_monthly - a real annual
-// fee now, not a Stripe subscription), not a per-policy fee - that model
-// (referral-fee-shaped, billed per case) is
+// fee (insurance_companies.platform_fee_hkd_annual), not a per-policy
+// fee - that model (referral-fee-shaped, billed per case) is
 // exactly what invites being treated as unlicensed insurance intermediary
 // activity, which is why it was replaced.
 // ─────────────────────────────────────────────────────────────────────────────
