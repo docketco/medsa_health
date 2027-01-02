@@ -18,6 +18,7 @@ import { AD_PRICING_MONTH_OPTIONS, monthsLabel } from '../lib/adPricingMenu'
 import { REFERRAL_FEE_ENABLED } from '../lib/featureFlags'
 import { GOVERNMENT_SCHEMES } from '../lib/governmentSchemes'
 import { STAFF_CREDENTIALS_SAFE_COLUMNS } from '../lib/staffCredentialsColumns'
+import { isValidEmail, isValidPhone } from '../lib/validators'
 import { generateTempPassword } from '../lib/tempPassword'
 import Icon from '../components/shared/Icon'
 import { SecLabel } from '../components/shared/UI'
@@ -231,17 +232,17 @@ function PartnerChecklist({ entity, entityType, onChanged }) {
                 insurers, clean it up"): this used to open its OWN
                 signer-name+upload form here, overlapping almost entirely
                 with InsuranceCompaniesTab's "Set / renew contract date,
-                or upload a contract" button further down the same card
-                (which additionally captures an expiry date and archives
-                the prior contract period) - the two together meant
-                admin could, and sometimes had to, upload the identical
-                document twice to satisfy one fact. For an insurer this
-                step is now pure status, driving admin to that one real
-                mechanism instead; TPA clinics (a frozen, non-live path)
-                keep their own separate approval-time upload untouched,
-                so their "Mark signed" stays as it was. */}
+                or upload a contract" button (which additionally captures
+                an expiry date and archives the prior contract period) -
+                the two together meant admin could, and sometimes had to,
+                upload the identical document twice to satisfy one fact.
+                For an insurer this step is pure status - no button of its
+                own - since the one real mechanism now sits directly above
+                this whole checklist, not a separate disconnected control
+                elsewhere on the card. TPA clinics (a frozen, non-live
+                path) keep their own separate approval-time upload
+                untouched, so their "Mark signed" stays as it was. */}
             {!s.done && s.key==='contract' && entityType==='tpa_clinic' && !showContractForm && <button onClick={()=>setShowContractForm(true)} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>Mark signed</button>}
-            {!s.done && s.key==='contract' && entityType==='insurer' && <div style={{fontSize:'11px',color:C.textMuted,whiteSpace:'nowrap'}}>Use "Set / renew contract..." below</div>}
             {!s.done && s.key==='integration' && <button onClick={()=>runCheckpoint('integration')} disabled={busy==='integration'} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>{busy==='integration'?'Connecting…':'Connect API'}</button>}
             {!s.done && s.key==='payment' && !showPaymentForm && <button onClick={()=>setShowPaymentForm(true)} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>Confirm</button>}
           </div>
@@ -899,6 +900,8 @@ function PartnersTab() {
   const [subscriptionFeeDrafts, setSubscriptionFeeDrafts] = useState({})
   const [savingSubscriptionFeeId, setSavingSubscriptionFeeId] = useState(null)
   const [savedSubscriptionFeeId, setSavedSubscriptionFeeId] = useState(null)
+  const [markingFeeId, setMarkingFeeId] = useState(null)
+  const [markFeeError, setMarkFeeError] = useState(null)
   // aq2-16 gap fix: the audit log was being written (every matching-engine
   // flag, every underwriter decision) but nothing ever read it back - this
   // is that read-side, one insurer's own cases, loaded on demand.
@@ -956,6 +959,12 @@ function PartnersTab() {
 
   async function handleSubmit() {
     if (!form.name.trim()) return
+    // Confirmed live on production: this form let "yes@" and
+    // "yyyyyyyyyyy" straight through with no pushback at all for contact
+    // email/phone. Both fields stay optional (trimmed to null below if
+    // empty) - this only blocks a value that's there but not shaped like
+    // a real email/phone.
+    if (!isValidEmail(form.contact_email) || !isValidPhone(form.contact_phone)) return
     setSaving(true)
     // Every insurance_companies row needs a real institutions counterpart
     // (institution_type='insurer') - the table agents/agent_policies
@@ -1062,11 +1071,21 @@ function PartnersTab() {
   // also what the admin uses to record that the FIRST year's transfer
   // actually landed, before this insurer ever gets a login - receive
   // payment first, not bill-after-activating.
+  // Real bug fix: this used to discard the Supabase response entirely -
+  // if the write failed for any reason (a stale cached bundle still
+  // naming a pre-rename column, a permissions hiccup, a dropped
+  // connection), the admin saw nothing happen with no indication why,
+  // which read as "the button doesn't work." Now actually checks the
+  // error and surfaces it instead of failing silently.
   async function markBankTransferReceived(company) {
+    setMarkingFeeId(company.id)
+    setMarkFeeError(null)
     const until = new Date(); until.setFullYear(until.getFullYear() + 1)
-    await supabase.from('insurance_companies').update({
+    const { error } = await supabase.from('insurance_companies').update({
       platform_fee_status: 'active', subscription_payment_method: 'bank', platform_fee_paid_through: until.toISOString(),
     }).eq('id', company.id)
+    setMarkingFeeId(null)
+    if (error) { setMarkFeeError({ id: company.id, message: error.message }); return }
     load()
   }
 
@@ -1173,13 +1192,15 @@ function PartnersTab() {
 
       {creating&&<div style={{background:C.cream,border:`0.5px solid ${C.border}`,borderRadius:'12px',padding:'20px',marginBottom:'20px'}}>
         <div style={{fontSize:'15px',fontWeight:600,marginBottom:'14px'}}>New insurance partner</div>
-        {[['name','Company name (e.g. AIA)'],['contact_name','Contact person'],['contact_email','Contact email'],['contact_phone','Contact phone']].map(([field,ph]) => (
-          <input key={field} value={form[field]} onChange={e=>setForm(f=>({...f,[field]:e.target.value}))} placeholder={ph}
-            style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
+        {[['name','Company name (e.g. AIA)'],['contact_name','Contact person'],['contact_email','Contact email','email'],['contact_phone','Contact phone','tel']].map(([field,ph,type]) => (
+          <input key={field} type={type||'text'} value={form[field]} onChange={e=>setForm(f=>({...f,[field]:e.target.value}))} placeholder={ph}
+            style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom: field==='contact_email'&&!isValidEmail(form.contact_email) ? '4px' : field==='contact_phone'&&!isValidPhone(form.contact_phone) ? '4px' : '10px',boxSizing:'border-box',border:`0.5px solid ${(field==='contact_email'&&!isValidEmail(form.contact_email))||(field==='contact_phone'&&!isValidPhone(form.contact_phone))?C.red:C.border}`,borderRadius:'8px'}}/>
         ))}
+        {!isValidEmail(form.contact_email)&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>That doesn't look like a real email address.</div>}
+        {!isValidPhone(form.contact_phone)&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>That doesn't look like a real phone number.</div>}
         <div style={{display:'flex',gap:'8px'}}>
           <button onClick={()=>setCreating(false)} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',fontSize:'13px',cursor:'pointer'}}>Cancel</button>
-          <button onClick={handleSubmit} disabled={saving||!form.name.trim()} style={{flex:1,padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?'Saving…':'Onboard'}</button>
+          <button onClick={handleSubmit} disabled={saving||!form.name.trim()||!isValidEmail(form.contact_email)||!isValidPhone(form.contact_phone)} style={{flex:1,padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?'Saving…':'Onboard'}</button>
         </div>
       </div>}
 
@@ -1203,6 +1224,35 @@ function PartnersTab() {
               {c.newInquiries>0&&<span onClick={()=>setManagingPlansFor(c)} style={{fontSize:'10px',padding:'3px 9px',borderRadius:'20px',background:C.amberLight,color:C.amber,fontWeight:600,cursor:'pointer',whiteSpace:'nowrap'}}>{c.newInquiries} new inquir{c.newInquiries===1?'y':'ies'}</span>}
             </div>
           </div>
+          {/* Per your call ("contract button is disconnected, doesn't have
+              to look like a checklist, item then button is fine"): this
+              used to sit far below (past Approve, the expiry warning, the
+              fee section, the audit log) with only a text pointer up in
+              PartnerChecklist saying where to find it. Now it's the first
+              thing after the header - the contract's real status right
+              next to the one real action for it, for pending and active
+              insurers alike. */}
+          {c.contract_expiry_date
+            ? <div style={{fontSize:'11px',marginBottom:'6px',color:expiringSoon?C.amber:C.textMuted,fontWeight:expiringSoon?600:400}}>{expiringSoon?`⚠ Contract expires in ${daysLeft} day${daysLeft===1?'':'s'} - send a new one`:`Contract until ${c.contract_expiry_date}`}{c.contract_doc_url?' · signed copy on file':''}</div>
+            : <div style={{fontSize:'11px',marginBottom:'6px',color:C.amber}}>⚠ No contract expiry on file</div>}
+          {renewingId===c.id
+            ? <div style={{marginBottom:'8px'}}>
+                <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Expiry date, the signed contract itself, and who signed it - all three, whether this is the first signing or a renewal.</div>
+                <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+                <label style={{display:'block',width:'100%',padding:'10px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'12px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+                  {contractDocName || 'Upload signed contract (required)'}
+                  <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>e.target.files[0]&&handleContractUpload(e.target.files[0])}/>
+                </label>
+                <input value={renewSignerName} onChange={e=>setRenewSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+                {uploading&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Uploading…</div>}
+                {uploadError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>Upload failed: {uploadError}</div>}
+                {renewError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{renewError}</div>}
+                <div style={{display:'flex',gap:'6px'}}>
+                  <button onClick={()=>{setRenewingId(null);setRenewDate('');setContractDocUrl(null);setContractDocName(null);setRenewSignerName('');setRenewError(null)}} style={{padding:'8px 12px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                  <button onClick={()=>handleRenew(c)} disabled={!renewDate||!contractDocUrl||!renewSignerName.trim()} style={{flex:1,padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
+                </div>
+              </div>
+            : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date, or upload a contract</button>}
           {c.status==='pending'&&(()=>{
             // Per your call: receive payment first, not bill-after-
             // activating - the contracted platform fee's first bank
@@ -1233,9 +1283,6 @@ function PartnersTab() {
                   : <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px 12px',fontSize:'12px'}}>Temp password: <strong style={{letterSpacing:'0.5px'}}>{approvedPassword.password}</strong> - shown once, write it down now.</div>)
               : <button onClick={()=>regenerateInsurerPassword(c)} disabled={regeneratingPwId===c.id} style={{width:'100%',padding:'8px',background:C.card,border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{regeneratingPwId===c.id?'Generating…':'Not yet claimed - show temp password'}</button>}
           </div>}
-          {c.contract_expiry_date
-            ? <div style={{fontSize:'11px',marginBottom:'8px',color:expiringSoon?C.amber:C.textMuted,fontWeight:expiringSoon?600:400}}>{expiringSoon?`⚠ Contract expires in ${daysLeft} day${daysLeft===1?'':'s'} - send a new one`:`Contract until ${c.contract_expiry_date}`}{c.contract_doc_url?' · signed copy on file':''}</div>
-            : <div style={{fontSize:'11px',marginBottom:'8px',color:C.amber}}>⚠ No contract expiry on file</div>}
           {REFERRAL_FEE_ENABLED && <div style={{display:'flex',alignItems:'center',gap:'8px',marginBottom:'8px',flexWrap:'wrap'}}>
             <div style={{fontSize:'11px',color:C.textSub,flexShrink:0}}>Medsa's referral fee rate (contract term):</div>
             <input type="number" value={referralFeeDrafts[c.id] ?? (c.referral_fee_rate_pct ?? '')}
@@ -1297,27 +1344,10 @@ function PartnersTab() {
             </div>}
           </div>
           {c.platform_fee_status!=='active'&&c.platform_fee_hkd_annual&&
-            <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Mark {c.status==='pending'?"first year's":"this year's"} bank transfer received</button>}
+            <button onClick={()=>markBankTransferReceived(c)} disabled={markingFeeId===c.id} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{markingFeeId===c.id?'Marking…':`Mark ${c.status==='pending'?"first year's":"this year's"} bank transfer received`}</button>}
           {c.platform_fee_status==='active'&&
-            <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'6px',background:C.card,border:'none',borderRadius:'8px',fontSize:'11px',cursor:'pointer'}}>Advance another year (next transfer received)</button>}
-          {renewingId===c.id
-            ? <div style={{marginBottom:'8px'}}>
-                <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Expiry date, the signed contract itself, and who signed it - all three, whether this is the first signing or a renewal.</div>
-                <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
-                <label style={{display:'block',width:'100%',padding:'10px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'12px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
-                  {contractDocName || 'Upload signed contract (required)'}
-                  <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>e.target.files[0]&&handleContractUpload(e.target.files[0])}/>
-                </label>
-                <input value={renewSignerName} onChange={e=>setRenewSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
-                {uploading&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Uploading…</div>}
-                {uploadError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>Upload failed: {uploadError}</div>}
-                {renewError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{renewError}</div>}
-                <div style={{display:'flex',gap:'6px'}}>
-                  <button onClick={()=>{setRenewingId(null);setRenewDate('');setContractDocUrl(null);setContractDocName(null);setRenewSignerName('');setRenewError(null)}} style={{padding:'8px 12px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
-                  <button onClick={()=>handleRenew(c)} disabled={!renewDate||!contractDocUrl||!renewSignerName.trim()} style={{flex:1,padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
-                </div>
-              </div>
-            : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date, or upload a contract</button>}
+            <button onClick={()=>markBankTransferReceived(c)} disabled={markingFeeId===c.id} style={{width:'100%',marginBottom:'8px',padding:'6px',background:C.card,border:'none',borderRadius:'8px',fontSize:'11px',cursor:'pointer'}}>{markingFeeId===c.id?'Marking…':'Advance another year (next transfer received)'}</button>}
+          {markFeeError?.id===c.id&&<div style={{fontSize:'11px',color:C.red,marginBottom:'8px'}}>Could not save: {markFeeError.message}</div>}
           <div style={{display:'flex',gap:'8px',marginBottom:'6px'}}>
             <button onClick={()=>toggleStatus(c)} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{c.status==='active'?'Deactivate':'Reactivate'}</button>
             <button onClick={()=>setManagingPlansFor(c)} style={{flex:1,padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Manage plans</button>
@@ -2607,6 +2637,10 @@ function ClinicsTab() {
 
   async function handleSubmit(confirmedDuplicate) {
     if (!form.name.trim() || !form.adminName.trim() || !form.adminEmail.trim()) return
+    // Same gap confirmed live on the insurer onboarding form, applies here
+    // too - adminEmail is required so it's always checked, phone stays
+    // optional and only gated when something's actually typed in it.
+    if (!isValidEmail(form.adminEmail) || !isValidPhone(form.phone)) return
     if (!confirmedDuplicate) {
       const { data: existing } = await supabase.from('institutions').select('id').ilike('name', form.name.trim()).limit(1)
       if (existing && existing.length > 0) { setDupNameWarning(form.name.trim()); return }
@@ -2808,9 +2842,11 @@ function ClinicsTab() {
         )}
         <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'10px',lineHeight:1.4}}>Search tag only, shown to patients browsing - Medsa doesn't process the billing or subsidy for any of these yet. Nothing checks that a clinic is actually enrolled in whatever it ticks (or adds under "Other") - purely self-declared until real per-scheme verification exists.</div>
         {dupNameWarning&&<div style={{background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'8px',padding:'10px 12px',marginBottom:'10px',fontSize:'12px',color:C.amber,lineHeight:1.5}}>⚠ A clinic named "{dupNameWarning}" already exists. The sign-in screen can't tell two same-named clinics apart, so whoever logs in might land on the wrong one. Only continue if this is genuinely a second, different clinic.</div>}
+        {!isValidEmail(form.adminEmail)&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>That doesn't look like a real email address.</div>}
+        {!isValidPhone(form.phone)&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>That doesn't look like a real phone number.</div>}
         <div style={{display:'flex',gap:'8px'}}>
           <button onClick={()=>{setCreating(false);setDupNameWarning(null)}} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',fontSize:'13px',cursor:'pointer'}}>Cancel</button>
-          <button onClick={()=>handleSubmit(!!dupNameWarning)} disabled={saving||!form.name.trim()||!form.adminName.trim()||!form.adminEmail.trim()} style={{flex:1,padding:'10px',background:dupNameWarning?C.amber:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?(verifying?'Verifying…':'Creating…'):dupNameWarning?'Yes, create anyway':'Onboard'}</button>
+          <button onClick={()=>handleSubmit(!!dupNameWarning)} disabled={saving||!form.name.trim()||!form.adminName.trim()||!form.adminEmail.trim()||!isValidEmail(form.adminEmail)||!isValidPhone(form.phone)} style={{flex:1,padding:'10px',background:dupNameWarning?C.amber:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?(verifying?'Verifying…':'Creating…'):dupNameWarning?'Yes, create anyway':'Onboard'}</button>
         </div>
       </div>}
 
@@ -3556,6 +3592,7 @@ function ConfinementHelpersTab() {
 
   async function handleSubmit() {
     if (!form.display_name.trim()) return
+    if (!isValidEmail(form.email) || !isValidPhone(form.phone)) return
     setSaving(true)
     const payload = {
       display_name: form.display_name.trim(), bio: form.bio.trim()||null,
@@ -3632,9 +3669,11 @@ function ConfinementHelpersTab() {
             <input type="date" value={form.availability_end_date} onChange={e=>setForm(f=>({...f,availability_end_date:e.target.value}))} style={{flex:1,padding:'10px',fontSize:'13px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
           </div>
           <div style={{display:'flex',gap:'8px',marginBottom:'10px'}}>
-            <input value={form.phone} onChange={e=>setForm(f=>({...f,phone:e.target.value}))} placeholder="Phone" style={{flex:1,padding:'10px',fontSize:'13px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
-            <input value={form.email} onChange={e=>setForm(f=>({...f,email:e.target.value}))} placeholder="Email" style={{flex:1,padding:'10px',fontSize:'13px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
+            <input type="tel" value={form.phone} onChange={e=>setForm(f=>({...f,phone:e.target.value}))} placeholder="Phone" style={{flex:1,padding:'10px',fontSize:'13px',boxSizing:'border-box',border:`0.5px solid ${!isValidPhone(form.phone)?C.red:C.border}`,borderRadius:'8px'}}/>
+            <input type="email" value={form.email} onChange={e=>setForm(f=>({...f,email:e.target.value}))} placeholder="Email" style={{flex:1,padding:'10px',fontSize:'13px',boxSizing:'border-box',border:`0.5px solid ${!isValidEmail(form.email)?C.red:C.border}`,borderRadius:'8px'}}/>
           </div>
+          {!isValidEmail(form.email)&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>That doesn't look like a real email address.</div>}
+          {!isValidPhone(form.phone)&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>That doesn't look like a real phone number.</div>}
           <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Status</div>
           <div style={{display:'flex',gap:'6px',marginBottom:'10px'}}>
             {[['pending_verification','Pending'],['active','Active'],['inactive','Inactive']].map(([v,l])=>(
@@ -3644,7 +3683,7 @@ function ConfinementHelpersTab() {
           <textarea value={form.admin_notes} onChange={e=>setForm(f=>({...f,admin_notes:e.target.value}))} placeholder="Admin notes (certifications, verification steps taken, etc. - not shown to patients)" rows={2} style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'14px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontFamily:'inherit'}}/>
           <div style={{display:'flex',gap:'8px'}}>
             <button onClick={()=>{setCreating(false);setEditing(null)}} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',fontSize:'13px',cursor:'pointer'}}>Cancel</button>
-            <button onClick={handleSubmit} disabled={saving||!form.display_name.trim()} style={{flex:1,padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?'Saving…':editing?'Save changes':'Add helper'}</button>
+            <button onClick={handleSubmit} disabled={saving||!form.display_name.trim()||!isValidEmail(form.email)||!isValidPhone(form.phone)} style={{flex:1,padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?'Saving…':editing?'Save changes':'Add helper'}</button>
           </div>
         </div>}
 

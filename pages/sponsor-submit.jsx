@@ -12,6 +12,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import C from '../components/shared/colours'
 import { monthsLabel } from '../lib/adPricingMenu'
+import { isValidEmail } from '../lib/validators'
 
 function ImagePicker({ label, value, onChange }) {
   const [mode, setMode] = useState('url')
@@ -106,6 +107,7 @@ export default function SponsorSubmitPage() {
     setError(null)
     if (!title.trim()) { setError('Title is required.'); return }
     if (!sponsorName.trim() || !sponsorEmail.trim()) { setError('Your name/company and email are required, so Medsa can reach you about this submission.'); return }
+    if (!isValidEmail(sponsorEmail)) { setError('That doesn\'t look like a real email address.'); return }
     setStage('preview')
   }
 
