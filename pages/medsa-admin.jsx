@@ -150,7 +150,7 @@ export default function MedsaAdminPage() {
 // goes live. See set_partner_checkpoint.js, activate_tpa_clinic.js and
 // approve_insurer.js, which all enforce this server-side too - this UI
 // just makes the three steps visible and completable.
-function PartnerChecklist({ entity, entityType, onChanged }) {
+function PartnerChecklist({ entity, entityType, onChanged, contractAction }) {
   const [busy, setBusy] = useState(null)
   const [showContractForm, setShowContractForm] = useState(false)
   const [signerName, setSignerName] = useState('')
@@ -244,14 +244,16 @@ function PartnerChecklist({ entity, entityType, onChanged }) {
               upload a contract" button (which additionally captures an
               expiry date and archives the prior contract period) - the
               two together meant admin could, and sometimes had to, upload
-              the identical document twice to satisfy one fact. For an
-              insurer this step is pure status - no button of its own -
-              since the one real mechanism now sits directly above this
-              whole checklist, not a separate disconnected control
-              elsewhere on the card. TPA clinics (a frozen, non-live path)
-              keep their own separate approval-time upload untouched, so
-              their "Mark signed" stays as it was. */}
+              the identical document twice to satisfy one fact. Still the
+              one real mechanism for an insurer (no duplicate upload
+              re-added) - just handed in as contractAction so it renders
+              in this same item-then-button slot as the other two
+              checkpoints, instead of floating disconnected above the
+              whole checklist. TPA clinics (a frozen, non-live path) keep
+              their own separate approval-time upload untouched, so their
+              "Mark signed" stays as it was. */}
           {!s.done && s.key==='contract' && entityType==='tpa_clinic' && !showContractForm && <button onClick={()=>setShowContractForm(true)} style={bigBtn}>Mark signed</button>}
+          {!s.done && s.key==='contract' && entityType==='insurer' && contractAction}
           {!s.done && s.key==='integration' && <button onClick={()=>runCheckpoint('integration')} disabled={busy==='integration'} style={bigBtn}>{busy==='integration'?'Connecting…':'Connect API'}</button>}
           {!s.done && s.key==='payment' && !showPaymentForm && <button onClick={()=>setShowPaymentForm(true)} style={bigBtn}>Confirm</button>}
 
@@ -1228,6 +1230,33 @@ function PartnersTab() {
         // signed-contract renewal needs much more lead time than a quick
         // digital click ever would.
         const expiringSoon = daysLeft!=null && daysLeft<=180
+        // Per your call: the real contract action belongs directly under
+        // "Contract / consent signed" in the checklist itself, not
+        // floating above it - same item-then-button placement as the
+        // other two checkpoints. Still the one real mechanism (no
+        // duplicate upload added) - handed to PartnerChecklist as a slot
+        // it renders in the right spot while 'pending' (the checklist is
+        // up); once active (checklist gone, approval already done) it's
+        // rendered directly on the card instead, since there's nothing
+        // else there to attach it to.
+        const contractActionNode = renewingId===c.id
+          ? <div style={{marginBottom:'8px'}}>
+              <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Expiry date, the signed contract itself, and who signed it - all three, whether this is the first signing or a renewal.</div>
+              <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+              <label style={{display:'block',width:'100%',padding:'10px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'12px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+                {contractDocName || 'Upload signed contract (required)'}
+                <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>e.target.files[0]&&handleContractUpload(e.target.files[0])}/>
+              </label>
+              <input value={renewSignerName} onChange={e=>setRenewSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
+              {uploading&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Uploading…</div>}
+              {uploadError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>Upload failed: {uploadError}</div>}
+              {renewError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{renewError}</div>}
+              <div style={{display:'flex',gap:'6px'}}>
+                <button onClick={()=>{setRenewingId(null);setRenewDate('');setContractDocUrl(null);setContractDocName(null);setRenewSignerName('');setRenewError(null)}} style={{padding:'8px 12px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                <button onClick={()=>handleRenew(c)} disabled={!renewDate||!contractDocUrl||!renewSignerName.trim()} style={{flex:1,padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
+              </div>
+            </div>
+          : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginTop:'6px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date, or upload a contract</button>
         return (
         <div key={c.id} style={{background:C.cream,border:`0.5px solid ${c.status==='pending'?C.amber:expiringSoon?C.amber:C.border}`,borderRadius:'12px',padding:'14px 16px',marginBottom:'10px'}}>
           <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:'8px'}}>
@@ -1252,24 +1281,7 @@ function PartnersTab() {
           {c.contract_expiry_date
             ? <div style={{fontSize:'11px',marginBottom:'6px',color:expiringSoon?C.amber:C.textMuted,fontWeight:expiringSoon?600:400}}>{expiringSoon?`⚠ Contract expires in ${daysLeft} day${daysLeft===1?'':'s'} - send a new one`:`Contract until ${c.contract_expiry_date}`}{c.contract_doc_url?' · signed copy on file':''}</div>
             : <div style={{fontSize:'11px',marginBottom:'6px',color:C.amber}}>⚠ No contract expiry on file</div>}
-          {renewingId===c.id
-            ? <div style={{marginBottom:'8px'}}>
-                <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Expiry date, the signed contract itself, and who signed it - all three, whether this is the first signing or a renewal.</div>
-                <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
-                <label style={{display:'block',width:'100%',padding:'10px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'12px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
-                  {contractDocName || 'Upload signed contract (required)'}
-                  <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>e.target.files[0]&&handleContractUpload(e.target.files[0])}/>
-                </label>
-                <input value={renewSignerName} onChange={e=>setRenewSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
-                {uploading&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'6px'}}>Uploading…</div>}
-                {uploadError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>Upload failed: {uploadError}</div>}
-                {renewError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'6px'}}>{renewError}</div>}
-                <div style={{display:'flex',gap:'6px'}}>
-                  <button onClick={()=>{setRenewingId(null);setRenewDate('');setContractDocUrl(null);setContractDocName(null);setRenewSignerName('');setRenewError(null)}} style={{padding:'8px 12px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
-                  <button onClick={()=>handleRenew(c)} disabled={!renewDate||!contractDocUrl||!renewSignerName.trim()} style={{flex:1,padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Save</button>
-                </div>
-              </div>
-            : <button onClick={()=>{setRenewingId(c.id);setRenewDate(c.contract_expiry_date||'')}} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>Set / renew contract date, or upload a contract</button>}
+          {c.status!=='pending' && contractActionNode}
           {c.status==='pending'&&(()=>{
             // Per your call: receive payment first, not bill-after-
             // activating - the contracted platform fee's first bank
@@ -1280,7 +1292,7 @@ function PartnersTab() {
             const notReady = !c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at||!c.platform_fee_hkd_annual||c.platform_fee_status!=='active'
             return (
           <div style={{marginBottom:'8px'}}>
-            <PartnerChecklist entity={c} entityType="insurer" onChanged={load}/>
+            <PartnerChecklist entity={c} entityType="insurer" onChanged={load} contractAction={contractActionNode}/>
             <button onClick={()=>approveInsurer(c)} disabled={approvingId===c.id||notReady} style={{width:'100%',padding:'10px',background:notReady?C.card:C.amber,color:notReady?C.textMuted:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:notReady?'not-allowed':'pointer'}}>{approvingId===c.id?'Approving…':'Approve & activate - issues login'}</button>
             {notReady&&(!c.platform_fee_hkd_annual||c.platform_fee_status!=='active')&&c.contract_signed_at&&c.integration_configured_at&&c.payment_confirmed_at&&
               <div style={{fontSize:'11px',color:C.textMuted,marginTop:'6px'}}>Still needs: {!c.platform_fee_hkd_annual?'a contracted platform fee set':'this year\'s bank transfer marked received'} below.</div>}
