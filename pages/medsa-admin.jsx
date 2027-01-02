@@ -908,7 +908,7 @@ function PartnersTab() {
     // institutions.mims_api_key is locked down (see the migration that
     // added policy verification); naming even one ungranted column fails
     // the whole select, and '*' would ask for both.
-    const { data } = await supabase.from('insurance_companies').select('id, name, contact_name, contact_email, contact_phone, status, onboarded_by, created_at, contract_start_date, contract_expiry_date, contract_doc_url, relationship_type, self_serve, medsa_id, institution_ref_id, contract_signed_at, contract_signed_by, integration_configured_at, api_client_id, payment_confirmed_at, payment_note, payment_doc_url, verification_mode, verification_api_url, roster_updated_at, referral_fee_rate_pct, subscription_fee_hkd_monthly, subscription_status, subscription_current_period_end, stripe_payments_enabled, subscription_payment_method, stripe_subscription_id, must_reset_password').order('created_at',{ascending:false})
+    const { data } = await supabase.from('insurance_companies').select('id, name, contact_name, contact_email, contact_phone, status, onboarded_by, created_at, contract_start_date, contract_expiry_date, contract_doc_url, relationship_type, self_serve, medsa_id, institution_ref_id, contract_signed_at, contract_signed_by, integration_configured_at, api_client_id, payment_confirmed_at, payment_note, payment_doc_url, verification_mode, verification_api_url, roster_updated_at, referral_fee_rate_pct, platform_fee_hkd_annual, platform_fee_status, platform_fee_paid_through, stripe_payments_enabled, subscription_payment_method, stripe_subscription_id, must_reset_password').order('created_at',{ascending:false})
     // New-inquiry counts per company, surfaced right here rather than
     // only visible after drilling into "Manage plans" - that's where
     // "Inquire about plan" on the patient side actually lands, and it
@@ -1019,7 +1019,7 @@ function PartnersTab() {
     const amt = raw===undefined || raw==='' ? null : parseFloat(raw)
     setSavingSubscriptionFeeId(company.id)
     setSavedSubscriptionFeeId(null)
-    const { error } = await supabase.from('insurance_companies').update({ subscription_fee_hkd_monthly: amt }).eq('id', company.id)
+    const { error } = await supabase.from('insurance_companies').update({ platform_fee_hkd_annual: amt }).eq('id', company.id)
     setSavingSubscriptionFeeId(null)
     if (!error) {
       setSavedSubscriptionFeeId(company.id)
@@ -1048,20 +1048,14 @@ function PartnersTab() {
   // arranged directly with the insurer's billing contact outside this
   // app. This is the one mechanism that tracks it: advances a year at a
   // time, and (since approveInsurer now requires
-  // subscription_status==='active' before it'll issue a login) this is
+  // platform_fee_status==='active' before it'll issue a login) this is
   // also what the admin uses to record that the FIRST year's transfer
   // actually landed, before this insurer ever gets a login - receive
   // payment first, not bill-after-activating.
-  //
-  // The column names below (subscription_status/subscription_fee_hkd_monthly/
-  // subscription_current_period_end) still read "subscription"/"monthly" -
-  // that's legacy from the Stripe-subscription design this replaced.
-  // They hold the real annual fee/status/paid-through-date now; a rename
-  // is pending, it's just a bigger migration than this fix needed.
   async function markBankTransferReceived(company) {
     const until = new Date(); until.setFullYear(until.getFullYear() + 1)
     await supabase.from('insurance_companies').update({
-      subscription_status: 'active', subscription_payment_method: 'bank', subscription_current_period_end: until.toISOString(),
+      platform_fee_status: 'active', subscription_payment_method: 'bank', platform_fee_paid_through: until.toISOString(),
     }).eq('id', company.id)
     load()
   }
@@ -1207,13 +1201,13 @@ function PartnersTab() {
             // actually land, same as the other 3 real checkpoints, before
             // this button will issue a login. approve_insurer.js enforces
             // the same 4 checks server-side.
-            const notReady = !c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at||!c.subscription_fee_hkd_monthly||c.subscription_status!=='active'
+            const notReady = !c.contract_signed_at||!c.integration_configured_at||!c.payment_confirmed_at||!c.platform_fee_hkd_annual||c.platform_fee_status!=='active'
             return (
           <div style={{marginBottom:'8px'}}>
             <PartnerChecklist entity={c} entityType="insurer" onChanged={load}/>
             <button onClick={()=>approveInsurer(c)} disabled={approvingId===c.id||notReady} style={{width:'100%',padding:'10px',background:notReady?C.card:C.amber,color:notReady?C.textMuted:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:notReady?'not-allowed':'pointer'}}>{approvingId===c.id?'Approving…':'Approve & activate - issues login'}</button>
-            {notReady&&(!c.subscription_fee_hkd_monthly||c.subscription_status!=='active')&&c.contract_signed_at&&c.integration_configured_at&&c.payment_confirmed_at&&
-              <div style={{fontSize:'11px',color:C.textMuted,marginTop:'6px'}}>Still needs: {!c.subscription_fee_hkd_monthly?'a contracted platform fee set':'this year\'s bank transfer marked received'} below.</div>}
+            {notReady&&(!c.platform_fee_hkd_annual||c.platform_fee_status!=='active')&&c.contract_signed_at&&c.integration_configured_at&&c.payment_confirmed_at&&
+              <div style={{fontSize:'11px',color:C.textMuted,marginTop:'6px'}}>Still needs: {!c.platform_fee_hkd_annual?'a contracted platform fee set':'this year\'s bank transfer marked received'} below.</div>}
           </div>
             )
           })()}
@@ -1253,7 +1247,7 @@ function PartnersTab() {
               policy was sold by an agent or through the automated path. */}
           <div style={{display:'flex',alignItems:'center',gap:'8px',marginBottom:'6px',flexWrap:'wrap'}}>
             <div style={{fontSize:'11px',color:C.textSub,flexShrink:0}}>Contracted platform fee (HK$/year):</div>
-            <input type="number" value={subscriptionFeeDrafts[c.id] ?? (c.subscription_fee_hkd_monthly ?? '')}
+            <input type="number" value={subscriptionFeeDrafts[c.id] ?? (c.platform_fee_hkd_annual ?? '')}
               onChange={e=>{setSubscriptionFeeDrafts(d=>({...d,[c.id]:e.target.value}));setSavedSubscriptionFeeId(null)}}
               placeholder="0" style={{width:70,padding:'4px 6px',fontSize:'11px',border:`0.5px solid ${C.border}`,borderRadius:'6px'}}/>
             <button onClick={()=>saveSubscriptionFee(c)} disabled={savingSubscriptionFeeId===c.id || subscriptionFeeDrafts[c.id]===undefined}
@@ -1261,16 +1255,16 @@ function PartnersTab() {
               {savingSubscriptionFeeId===c.id?'Saving…':'Save'}
             </button>
             {savedSubscriptionFeeId===c.id&&<span style={{fontSize:'11px',color:C.green,fontWeight:600}}>✓ Saved</span>}
-            <span style={{fontSize:'10px',padding:'2px 8px',borderRadius:'20px',fontWeight:600,background:c.subscription_status==='active'?C.greenLight:c.subscription_status==='past_due'?C.amberLight:C.card,color:c.subscription_status==='active'?C.green:c.subscription_status==='past_due'?C.amber:C.textMuted}}>
-              {c.subscription_status==='active'?'Fee paid':c.subscription_status==='past_due'?'Payment past due':c.subscription_status==='canceled'?'Cancelled':'No fee set yet'}
+            <span style={{fontSize:'10px',padding:'2px 8px',borderRadius:'20px',fontWeight:600,background:c.platform_fee_status==='active'?C.greenLight:c.platform_fee_status==='past_due'?C.amberLight:C.card,color:c.platform_fee_status==='active'?C.green:c.platform_fee_status==='past_due'?C.amber:C.textMuted}}>
+              {c.platform_fee_status==='active'?'Fee paid':c.platform_fee_status==='past_due'?'Payment past due':c.platform_fee_status==='canceled'?'Cancelled':'No fee set yet'}
             </span>
           </div>
           {/* Bank transfer only now (per your call, no Stripe) - there's no
               auto-renewing billing system advancing this on its own, so
               "Paid through" means "through the year Medsa last confirmed
               a transfer for," not a real auto-renewal. */}
-          {c.subscription_status==='active'&&c.subscription_current_period_end&&
-            <div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>Paid through {new Date(c.subscription_current_period_end).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next year's transfer.</div>}
+          {c.platform_fee_status==='active'&&c.platform_fee_paid_through&&
+            <div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>Paid through {new Date(c.platform_fee_paid_through).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})} - renews once Medsa confirms next year's transfer.</div>}
           {/* Underwriting is always the insurer's own call, made through
               their own login (/underwriter-portal) - never Medsa's.
               underwriting_delegated_to_medsa stays false for every
@@ -1293,9 +1287,9 @@ function PartnersTab() {
               ))}
             </div>}
           </div>
-          {c.subscription_status!=='active'&&c.subscription_fee_hkd_monthly&&
+          {c.platform_fee_status!=='active'&&c.platform_fee_hkd_annual&&
             <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>Mark {c.status==='pending'?"first year's":"this year's"} bank transfer received</button>}
-          {c.subscription_status==='active'&&
+          {c.platform_fee_status==='active'&&
             <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'6px',background:C.card,border:'none',borderRadius:'8px',fontSize:'11px',cursor:'pointer'}}>Advance another year (next transfer received)</button>}
           {renewingId===c.id
             ? <div style={{marginBottom:'8px'}}>
