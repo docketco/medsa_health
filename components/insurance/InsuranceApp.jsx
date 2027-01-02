@@ -1628,7 +1628,16 @@ function StaffScreen({ company }) {
     reader.onload = (e) => {
       const lines = String(e.target.result).split(/\r?\n/).filter(l=>l.trim())
       const [header, ...rows] = lines
-      const cols = header.split(',').map(c=>c.trim().toLowerCase())
+      // Real bug found live-testing: a header like "Full Name" or
+      // "License Number" (a real spreadsheet export, not hand-typed
+      // lowercase-no-space column names) survived trim+lowercase as
+      // "full name"/"license number" - neither matches the row.fullname/
+      // row.licensenumber this code actually reads, so fullName came
+      // through as undefined and the request failed "fullName... are
+      // required" even though the cell plainly had a name in it.
+      // Stripping all whitespace, not just the ends, from the header is
+      // what actually normalizes "Full Name" -> "fullname".
+      const cols = header.split(',').map(c=>c.trim().toLowerCase().replace(/\s+/g,''))
       const parsed = rows.map(line => {
         const vals = line.split(',').map(v=>v.trim())
         const row = {}
