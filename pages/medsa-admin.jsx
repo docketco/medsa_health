@@ -227,7 +227,21 @@ function PartnerChecklist({ entity, entityType, onChanged }) {
         <div key={s.key} style={{marginBottom:'6px'}}>
           <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:'8px'}}>
             <div style={{fontSize:'12px',color:s.done?C.green:C.text,fontWeight:s.done?600:400}}>{s.done?'✓':'○'} {s.label}</div>
-            {!s.done && s.key==='contract' && !showContractForm && <button onClick={()=>setShowContractForm(true)} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>Mark signed</button>}
+            {/* Per your call ("two contract upload mechanisms for
+                insurers, clean it up"): this used to open its OWN
+                signer-name+upload form here, overlapping almost entirely
+                with InsuranceCompaniesTab's "Set / renew contract date,
+                or upload a contract" button further down the same card
+                (which additionally captures an expiry date and archives
+                the prior contract period) - the two together meant
+                admin could, and sometimes had to, upload the identical
+                document twice to satisfy one fact. For an insurer this
+                step is now pure status, driving admin to that one real
+                mechanism instead; TPA clinics (a frozen, non-live path)
+                keep their own separate approval-time upload untouched,
+                so their "Mark signed" stays as it was. */}
+            {!s.done && s.key==='contract' && entityType==='tpa_clinic' && !showContractForm && <button onClick={()=>setShowContractForm(true)} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>Mark signed</button>}
+            {!s.done && s.key==='contract' && entityType==='insurer' && <div style={{fontSize:'11px',color:C.textMuted,whiteSpace:'nowrap'}}>Use "Set / renew contract..." below</div>}
             {!s.done && s.key==='integration' && <button onClick={()=>runCheckpoint('integration')} disabled={busy==='integration'} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>{busy==='integration'?'Connecting…':'Connect API'}</button>}
             {!s.done && s.key==='payment' && !showPaymentForm && <button onClick={()=>setShowPaymentForm(true)} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>Confirm</button>}
           </div>
@@ -847,7 +861,7 @@ function PartnersTab() {
   const [creating, setCreating] = useState(false)
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
-  const [form, setForm] = useState({ name:'', contact_name:'', contact_email:'', contact_phone:'', contractExpiryDate:'' })
+  const [form, setForm] = useState({ name:'', contact_name:'', contact_email:'', contact_phone:'' })
   const [contractDocUrl, setContractDocUrl] = useState(null)
   const [contractDocName, setContractDocName] = useState(null)
   const [managingPlansFor, setManagingPlansFor] = useState(null)
@@ -962,15 +976,11 @@ function PartnersTab() {
       // leaving a company that looks active but can never actually log
       // in. Same ungated-activation shape as the self-serve route had.
       status: 'pending',
-      contract_start_date: new Date().toISOString().slice(0,10),
-      contract_expiry_date: form.contractExpiryDate || null,
-      contract_doc_url: contractDocUrl || null,
       institution_ref_id: institutionRefId || null,
     })
     setSaving(false)
     setCreating(false)
-    setForm({ name:'', contact_name:'', contact_email:'', contact_phone:'', contractExpiryDate:'' })
-    setContractDocUrl(null); setContractDocName(null)
+    setForm({ name:'', contact_name:'', contact_email:'', contact_phone:'' })
     load()
   }
 
@@ -1107,13 +1117,22 @@ function PartnersTab() {
   }
 
   async function handleRenew(company) {
-    // Same gate as every contract-touching flow now, per your call: set
-    // expiry date -> upload the actual new contract -> name of signatory
-    // -> save. A renewal with no new document attached was never really
-    // renewed, just a date typed in with nothing behind it.
+    // The one real mechanism for setting a signed contract on an insurer
+    // - first signing or a later renewal alike (a 'pending' company has
+    // no contract_expiry_date/contract_doc_url yet, so the archive step
+    // below naturally no-ops the first time). Per your call ("two
+    // contract upload mechanisms for insurers, clean it up"): this used
+    // to be duplicated by a separate, incomplete upload in the "Onboard
+    // a company" form (no signatory name, never actually satisfied the
+    // "Contract / consent signed" checkpoint) and by PartnerChecklist's
+    // own "Mark signed" button (no expiry date, no history archiving) -
+    // both removed, this is now the only place. Same gate as every
+    // contract-touching flow: set expiry date -> upload the actual
+    // contract -> name of signatory -> save. Nothing attached was never
+    // really signed, just a date typed in with nothing behind it.
     if (!renewDate) return
-    if (!contractDocUrl) { setRenewError('Upload the new signed contract before saving.'); return }
-    if (!renewSignerName.trim()) { setRenewError('Enter the full name of who signed this renewal.'); return }
+    if (!contractDocUrl) { setRenewError('Upload the signed contract before saving.'); return }
+    if (!renewSignerName.trim()) { setRenewError('Enter the full name of who signed this.'); return }
     // Archive the period being replaced before overwriting it, so a past
     // contract's file/dates are never just lost - see "Contract history"
     // below.
@@ -1148,7 +1167,7 @@ function PartnersTab() {
 
   return (
     <div>
-      <div style={{fontSize:'13px',color:C.textSub,marginBottom:'16px'}}>Onboard an insurance partner - same idea as clinic-signup.jsx, but admin-driven rather than self-serve, and no login yet (that's part of the bigger insurance build). Once onboarded, tap "Manage plans" on their card to add their plans - same place, no separate page. Onboarding here means a real contract - set an expiry date and upload the signed contract, and this flags it for renewal as it approaches, same as clinic onboarding.</div>
+      <div style={{fontSize:'13px',color:C.textSub,marginBottom:'16px'}}>Onboard an insurance partner - same idea as clinic-signup.jsx, but admin-driven rather than self-serve, and no login yet (that's part of the bigger insurance build). Once onboarded, tap "Manage plans" on their card to add their plans - same place, no separate page. This just creates the record - the real contract (expiry date, signed document, signatory name) gets set right after, on their pending card below, through "Set / renew contract date, or upload a contract" - the one place that sets it, first time or renewal alike (used to be duplicated here too, as its own separate upload with no signatory name captured, which never actually satisfied the "Contract / consent signed" checkpoint below).</div>
 
       {!creating&&<button onClick={()=>setCreating(true)} style={{width:'100%',padding:'12px',background:C.green,color:'#fff',border:'none',borderRadius:'10px',fontSize:'14px',fontWeight:600,cursor:'pointer',marginBottom:'20px'}}>+ Onboard a company</button>}
 
@@ -1158,18 +1177,8 @@ function PartnersTab() {
           <input key={field} value={form[field]} onChange={e=>setForm(f=>({...f,[field]:e.target.value}))} placeholder={ph}
             style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
         ))}
-        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Contract expiry date</div>
-        <input type="date" value={form.contractExpiryDate} onChange={e=>setForm(f=>({...f,contractExpiryDate:e.target.value}))}
-          style={{width:'100%',padding:'10px',fontSize:'13px',marginBottom:'10px',boxSizing:'border-box',border:`0.5px solid ${C.border}`,borderRadius:'8px'}}/>
-        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Signed contract (PDF or image)</div>
-        <label style={{display:'block',width:'100%',padding:'10px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'12px',color:C.textSub,textAlign:'center',cursor:'pointer',marginBottom:'10px',boxSizing:'border-box'}}>
-          {contractDocName || 'Tap to upload'}
-          <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>e.target.files[0]&&handleContractUpload(e.target.files[0])}/>
-        </label>
-        {uploading&&<div style={{fontSize:'11px',color:C.textMuted,marginBottom:'10px'}}>Uploading…</div>}
-        {uploadError&&<div style={{fontSize:'11px',color:C.red,marginBottom:'10px'}}>Upload failed: {uploadError}</div>}
         <div style={{display:'flex',gap:'8px'}}>
-          <button onClick={()=>{setCreating(false);setContractDocUrl(null);setContractDocName(null)}} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',fontSize:'13px',cursor:'pointer'}}>Cancel</button>
+          <button onClick={()=>setCreating(false)} style={{flex:1,padding:'10px',background:C.card,border:'none',borderRadius:'8px',fontSize:'13px',cursor:'pointer'}}>Cancel</button>
           <button onClick={handleSubmit} disabled={saving||!form.name.trim()} style={{flex:1,padding:'10px',background:C.green,color:'#fff',border:'none',borderRadius:'8px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>{saving?'Saving…':'Onboard'}</button>
         </div>
       </div>}
@@ -1293,10 +1302,10 @@ function PartnersTab() {
             <button onClick={()=>markBankTransferReceived(c)} style={{width:'100%',marginBottom:'8px',padding:'6px',background:C.card,border:'none',borderRadius:'8px',fontSize:'11px',cursor:'pointer'}}>Advance another year (next transfer received)</button>}
           {renewingId===c.id
             ? <div style={{marginBottom:'8px'}}>
-                <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Same as onboarding: new expiry date, the new signed contract itself, and who signed it - all three, every renewal.</div>
+                <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Expiry date, the signed contract itself, and who signed it - all three, whether this is the first signing or a renewal.</div>
                 <input type="date" value={renewDate} onChange={e=>setRenewDate(e.target.value)} style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
                 <label style={{display:'block',width:'100%',padding:'10px',border:`1px dashed ${C.border}`,borderRadius:'8px',fontSize:'12px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
-                  {contractDocName || 'Upload new signed contract (required)'}
+                  {contractDocName || 'Upload signed contract (required)'}
                   <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>e.target.files[0]&&handleContractUpload(e.target.files[0])}/>
                 </label>
                 <input value={renewSignerName} onChange={e=>setRenewSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'8px',marginBottom:'6px',boxSizing:'border-box'}}/>
