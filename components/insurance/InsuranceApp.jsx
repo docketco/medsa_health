@@ -1709,6 +1709,12 @@ function StaffScreen({ company }) {
     setBulkResults(results)
     setBulkRunning(false)
     setBulkRows([]); setBulkFileName('')
+    // Real bug found live-testing: every single-add form below calls
+    // load() on success, but this one never did - a row could succeed
+    // for real (confirmed against the database) and still never appear
+    // in the categorized lists until a full page reload. Confirmation
+    // text alone isn't the same as the list actually reflecting it.
+    load()
   }
 
   async function handleAddUnderwriter() {
