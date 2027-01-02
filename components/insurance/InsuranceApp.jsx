@@ -1565,6 +1565,16 @@ function StaffScreen({ company }) {
   const [offboardingId,setOffboardingId]=useState(null)
   const [regeneratingStaffId,setRegeneratingStaffId]=useState(null)
   const [staffRegenResult,setStaffRegenResult]=useState(null)
+  // Per your call: bulk CSV import shouldn't be the ONLY way in - a single
+  // agent is a real, common case (one new hire, one appointment) that
+  // doesn't deserve a whole file. Mirrors the existing one-by-one
+  // underwriter/claims-approver forms exactly, just with the agentType
+  // choice those two roles don't need.
+  const [showAddAgent,setShowAddAgent]=useState(null) // 'independent' | 'captive' | null
+  const [agentForm,setAgentForm]=useState({ fullName:'', email:'', phone:'', licenseNumber:'' })
+  const [savingAgent,setSavingAgent]=useState(false)
+  const [agentNotice,setAgentNotice]=useState(null)
+  const [agentCredentialNotice,setAgentCredentialNotice]=useState(null)
 
   async function load() {
     setLoading(true)
@@ -1739,6 +1749,27 @@ function StaffScreen({ company }) {
     }
   }
 
+  async function handleAddAgent() {
+    if (!agentForm.fullName.trim()||!agentForm.email.trim()) return
+    const agentType = showAddAgent // 'independent' | 'captive'
+    setSavingAgent(true); setAgentNotice(null); setAgentCredentialNotice(null)
+    try {
+      const res = await fetch('/api/agent/onboard', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ ...agentForm, agentType, institutionId: company.institutionRefId }),
+      })
+      const data = await res.json()
+      if (data.status !== 'OK') { setAgentNotice(data.message||'Could not add agent.'); setSavingAgent(false); return }
+      if (data.isNew && data.tempPassword) setAgentCredentialNotice({ password: data.tempPassword, emailSent: data.emailSent })
+      else setAgentNotice('Existing agent appointed here - no new account created.')
+      setAgentForm({ fullName:'', email:'', phone:'', licenseNumber:'' })
+      setShowAddAgent(null)
+      load()
+    } finally {
+      setSavingAgent(false)
+    }
+  }
+
   // Real fix for "no way to see the temp password again once the one-time
   // notice is dismissed/lost" - rather than persisting the plaintext
   // anywhere (a real credential-leak risk on a table anon can read from),
@@ -1898,6 +1929,29 @@ function StaffScreen({ company }) {
             <span onClick={()=>offboardingId!==r.id&&offboardAgent(r)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===r.id?'Offboarding…':'Offboard'}</span>
           </div>
         ))}
+        {agentNotice&&showAddAgent!=='captive'&&<div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>{agentNotice}</div>}
+        {agentCredentialNotice&&showAddAgent!=='captive'&&<div style={{background:'#fff',border:`0.5px solid ${C.green}`,borderRadius:'10px',padding:'14px',marginBottom:'10px'}}>
+          <div style={{fontSize:'13px',fontWeight:600,color:C.green,marginBottom:'6px'}}>✓ Agent account created</div>
+          {agentCredentialNotice.emailSent
+            ? <div style={{fontSize:'12px',color:C.textSub}}>Login details emailed to them.</div>
+            : <div style={{fontSize:'12px',color:C.textSub}}>Temp password: <strong>{agentCredentialNotice.password}</strong></div>}
+          <div style={{fontSize:'11px',color:C.textMuted,marginTop:'4px'}}>Relay this directly - not shown again.</div>
+        </div>}
+        {showAddAgent==='independent' ? (
+          <div style={{background:'#fff',borderRadius:'10px',padding:'14px'}}>
+            <input value={agentForm.fullName} onChange={e=>setAgentForm(f=>({...f,fullName:e.target.value}))} placeholder="Full name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}/>
+            <input value={agentForm.email} onChange={e=>setAgentForm(f=>({...f,email:e.target.value}))} placeholder="Email" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}/>
+            <input value={agentForm.phone} onChange={e=>setAgentForm(f=>({...f,phone:e.target.value}))} placeholder="Phone (optional)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}/>
+            <input value={agentForm.licenseNumber} onChange={e=>setAgentForm(f=>({...f,licenseNumber:e.target.value}))} placeholder="License number (required if new)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}/>
+            <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'8px'}}>If this email already has an agent account (e.g. appointed by another insurer), it's just appointed here - name/license aren't required or changed.</div>
+            <div style={{display:'flex',gap:'8px'}}>
+              <Btn style={{flex:1}} onClick={()=>{setShowAddAgent(null);setAgentNotice(null)}}>Cancel</Btn>
+              <Btn variant="navy" style={{flex:1}} onClick={handleAddAgent} disabled={savingAgent||!agentForm.fullName.trim()||!agentForm.email.trim()}>{savingAgent?'Saving…':'Add independent agent'}</Btn>
+            </div>
+          </div>
+        ) : (
+          <Btn variant="primary" style={{width:'100%'}} onClick={()=>{setShowAddAgent('independent');setAgentNotice(null);setAgentCredentialNotice(null)}}>+ Add an independent agent</Btn>
+        )}
       </div>
 
       <div style={{background:C.navyLight,border:`1px solid ${C.navy}`,borderRadius:'12px',padding:'14px 16px',marginTop:'16px'}}>
@@ -1913,6 +1967,29 @@ function StaffScreen({ company }) {
             <span onClick={()=>offboardingId!==r.id&&offboardAgent(r)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===r.id?'Offboarding…':'Offboard'}</span>
           </div>
         ))}
+        {agentNotice&&showAddAgent!=='independent'&&<div style={{fontSize:'11px',color:C.textSub,marginBottom:'8px'}}>{agentNotice}</div>}
+        {agentCredentialNotice&&showAddAgent!=='independent'&&<div style={{background:'#fff',border:`0.5px solid ${C.green}`,borderRadius:'10px',padding:'14px',marginBottom:'10px'}}>
+          <div style={{fontSize:'13px',fontWeight:600,color:C.green,marginBottom:'6px'}}>✓ Agent account created</div>
+          {agentCredentialNotice.emailSent
+            ? <div style={{fontSize:'12px',color:C.textSub}}>Login details emailed to them.</div>
+            : <div style={{fontSize:'12px',color:C.textSub}}>Temp password: <strong>{agentCredentialNotice.password}</strong></div>}
+          <div style={{fontSize:'11px',color:C.textMuted,marginTop:'4px'}}>Relay this directly - not shown again.</div>
+        </div>}
+        {showAddAgent==='captive' ? (
+          <div style={{background:'#fff',borderRadius:'10px',padding:'14px'}}>
+            <input value={agentForm.fullName} onChange={e=>setAgentForm(f=>({...f,fullName:e.target.value}))} placeholder="Full name" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}/>
+            <input value={agentForm.email} onChange={e=>setAgentForm(f=>({...f,email:e.target.value}))} placeholder="Email" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}/>
+            <input value={agentForm.phone} onChange={e=>setAgentForm(f=>({...f,phone:e.target.value}))} placeholder="Phone (optional)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}/>
+            <input value={agentForm.licenseNumber} onChange={e=>setAgentForm(f=>({...f,licenseNumber:e.target.value}))} placeholder="License number (required if new)" style={{width:'100%',border:`0.5px solid ${C.border}`,borderRadius:'8px',padding:'9px 12px',fontSize:'13px',marginBottom:'8px',boxSizing:'border-box'}}/>
+            <div style={{fontSize:'10px',color:C.textMuted,marginBottom:'8px'}}>If this email already has an agent account, it's just appointed here - name/license aren't required or changed.</div>
+            <div style={{display:'flex',gap:'8px'}}>
+              <Btn style={{flex:1}} onClick={()=>{setShowAddAgent(null);setAgentNotice(null)}}>Cancel</Btn>
+              <Btn variant="navy" style={{flex:1}} onClick={handleAddAgent} disabled={savingAgent||!agentForm.fullName.trim()||!agentForm.email.trim()}>{savingAgent?'Saving…':'Add captive agent'}</Btn>
+            </div>
+          </div>
+        ) : (
+          <Btn variant="primary" style={{width:'100%'}} onClick={()=>{setShowAddAgent('captive');setAgentNotice(null);setAgentCredentialNotice(null)}}>+ Add a captive agent</Btn>
+        )}
       </div>
 
       {decisionNotice&&<div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px 14px',marginTop:'16px',fontSize:'12px',color:C.green,fontWeight:600}}>✓ {decisionNotice}</div>}
