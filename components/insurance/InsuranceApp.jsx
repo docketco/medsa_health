@@ -1572,7 +1572,7 @@ function StaffScreen({ company }) {
       .select('id, full_name, email, medsa_id, active, must_reset_password').eq('institution_id', company.institutionRefId).order('created_at')
     setUnderwriters(underwriterRows||[])
     const { data: agentRows } = await supabase.from('agent_institution_appointments')
-      .select('id, agents(full_name, email, medsa_id)').eq('institution_id', company.institutionRefId).eq('status','active').order('appointed_at')
+      .select('id, agents(full_name, email, medsa_id, agent_type)').eq('institution_id', company.institutionRefId).eq('status','active').order('appointed_at')
     setAppointedAgents((agentRows||[]).filter(r=>r.agents))
     const { data: approverRows } = await supabase.from('insurance_claims_approvers')
       .select('id, full_name, email, medsa_id, active, must_reset_password').eq('institution_id', company.institutionRefId).order('created_at')
@@ -1616,16 +1616,13 @@ function StaffScreen({ company }) {
     if (data?.signedUrl) window.open(data.signedUrl, '_blank')
   }
 
-  // Bulk, insurer-initiated path - separate from the one-by-one, agent-
-  // initiated My Insurers request above. A management company (many
-  // independent agents, one insurer) is the real case this closes: the
-  // insurer already knows and wants these agents, so each one goes
-  // straight to a real, active appointment - no per-agent proof, no
-  // review queue, nothing for the insurer to individually approve.
-  // Independent only (agentType is never 'captive' here - a captive
-  // agent is tied to one insurer at onboarding by definition, nothing
-  // to "bulk appoint" them to beyond that single institution_id, which
-  // this same endpoint already sets when a brand-new agent is created).
+  // Per your call: one bulk mechanism for every kind of staff this insurer
+  // onboards (underwriters, claims approvers, independent agents, captive
+  // agents), not a CSV importer that only ever did agents while
+  // underwriters/approvers stayed one-by-one elsewhere on this same page.
+  // A `role` column per row picks which of the three real onboarding
+  // endpoints that row goes to - all already scoped to THIS insurer's own
+  // institutionId, never another one's.
   function handleBulkFile(file) {
     const reader = new FileReader()
     reader.onload = (e) => {
@@ -1645,29 +1642,45 @@ function StaffScreen({ company }) {
     reader.readAsText(file)
   }
 
-  async function runBulkAppoint() {
+  async function runBulkImport() {
     setBulkRunning(true)
     const results = []
     for (const row of bulkRows) {
+      const role = (row.role||'').toLowerCase().replace(/[\s-]+/g,'_')
+      let endpoint, body
+      if (role === 'underwriter') {
+        endpoint = '/api/insurer/onboard_underwriter'
+        body = { fullName: row.fullname, email: row.email, institutionId: company.institutionRefId, sessionToken: company.sessionToken }
+      } else if (role === 'claims_approver') {
+        endpoint = '/api/insurer/onboard_claims_approver'
+        body = { fullName: row.fullname, email: row.email, institutionId: company.institutionRefId, sessionToken: company.sessionToken }
+      } else if (role === 'independent_agent' || role === 'captive_agent') {
+        endpoint = '/api/agent/onboard'
+        body = {
+          fullName: row.fullname, email: row.email, phone: row.phone, licenseNumber: row.licensenumber,
+          agentType: role === 'independent_agent' ? 'independent' : 'captive',
+          institutionId: company.institutionRefId,
+        }
+      } else {
+        results.push({ email: row.email, ok: false, message: `Unknown role "${row.role||''}" - must be underwriter, claims_approver, independent_agent or captive_agent.` })
+        continue
+      }
       try {
-        const res = await fetch('/api/agent/onboard', {
-          method: 'POST', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({
-            fullName: row.fullname, email: row.email, phone: row.phone, licenseNumber: row.licensenumber,
-            agentType: 'independent', institutionId: company.institutionRefId,
-          }),
-        })
+        const res = await fetch(endpoint, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) })
         const data = await res.json()
-        // Real gap found live-testing: a brand-new agent's temp password
-        // only ever went out by email (sendEmail, lib/email.js) - with
-        // no RESEND_API_KEY configured, emailSent comes back false and
-        // that password was simply lost, nowhere on screen, no way for
-        // this insurer to hand it to the agent another way. Surfaced
-        // directly here now whenever the email didn't actually go out.
-        const needsManualPassword = data.status==='OK' && data.isNew && !data.emailSent
+        // Real gap found live-testing: a brand-new account's temp
+        // password only ever went out by email (sendEmail, lib/email.js)
+        // - with no RESEND_API_KEY configured, emailSent comes back false
+        // and that password was simply lost, nowhere on screen, no way
+        // to hand it to them another way. Surfaced directly here now
+        // whenever a real new temp password exists but the email didn't
+        // actually go out (data.isNew===false for an existing agent just
+        // appointed means no new password was ever issued, so this
+        // naturally skips those).
+        const needsManualPassword = data.status==='OK' && data.tempPassword && !data.emailSent
         results.push({
           email: row.email, ok: data.status==='OK',
-          message: data.status==='OK' ? (data.isNew?'created & appointed':'appointed') : (data.message||'failed'),
+          message: data.status==='OK' ? (data.isNew===false?'appointed (existing account)':`added as ${role.replace(/_/g,' ')}`) : (data.message||'failed'),
           tempPassword: needsManualPassword ? data.tempPassword : null,
         })
       } catch (e) {
@@ -1763,6 +1776,22 @@ function StaffScreen({ company }) {
 
   return (
     <div style={{padding:'16px'}}>
+      <div style={{background:C.navyLight,border:`1px solid ${C.navy}`,borderRadius:'12px',padding:'14px 16px',marginBottom:'16px'}}>
+        <div style={{fontSize:'13px',fontWeight:700,color:C.navy,marginBottom:'4px'}}>Bulk import staff (CSV)</div>
+        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>One CSV for every kind of staff - underwriters, claims approvers, and independent or captive agents alike - funnelled into the categorised lists below, all scoped to {company.name} only. CSV columns: <strong>role</strong> (underwriter, claims_approver, independent_agent, or captive_agent), fullName, email, phone, licenseNumber (phone/licenseNumber only apply to agent rows). Agent rows go straight to a real, active appointment, no individual review.</div>
+        <input type="file" accept=".csv" onChange={e=>e.target.files?.[0]&&handleBulkFile(e.target.files[0])} style={{width:'100%',fontSize:'11px',marginBottom:'10px'}}/>
+        {bulkRows.length>0&&<div style={{fontSize:'12px',color:C.text,marginBottom:'10px'}}>{bulkFileName} - {bulkRows.length} row{bulkRows.length!==1?'s':''} ready to import.</div>}
+        {bulkRows.length>0&&<Btn variant="navy" style={{width:'100%'}} onClick={runBulkImport} disabled={bulkRunning}>{bulkRunning?'Importing…':`Import ${bulkRows.length} row${bulkRows.length!==1?'s':''}`}</Btn>}
+        {bulkResults&&<div style={{marginTop:'10px',fontSize:'12px'}}>
+          <div style={{color:C.green,fontWeight:600}}>{bulkResults.filter(r=>r.ok).length} of {bulkResults.length} added.</div>
+          {bulkResults.filter(r=>!r.ok).length>0&&<div style={{color:C.red,marginTop:'6px'}}>{bulkResults.filter(r=>!r.ok).map((r,i)=><div key={i}>{r.email}: {r.message}</div>)}</div>}
+          {bulkResults.some(r=>r.tempPassword)&&<div style={{marginTop:'8px',background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'8px',padding:'8px 10px',color:C.amber}}>
+            <div style={{fontWeight:600,marginBottom:'4px'}}>Email didn't go out for these - send the login yourself:</div>
+            {bulkResults.filter(r=>r.tempPassword).map((r,i)=><div key={i}>{r.email}: <strong>{r.tempPassword}</strong></div>)}
+          </div>}
+        </div>}
+      </div>
+
       <div style={{background:C.greenXLight,border:`1px solid ${C.green}`,borderRadius:'12px',padding:'14px 16px',marginBottom:'16px'}}>
         <div style={{fontSize:'13px',fontWeight:700,color:C.green,marginBottom:'4px'}}>Underwriters - review applications</div>
         <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>Reviews flagged/clean-signoff applications and agent-submitted policies in the Underwriter Portal (/underwriter-portal) - never sees them here.</div>
@@ -1843,11 +1872,15 @@ function StaffScreen({ company }) {
         )}
       </div>
 
+      {/* Per your call: agents categorised (independent vs captive), not
+          one flat "agents appointed to you" list - same agent_type the
+          bulk importer and agent/onboard.js already track, just never
+          surfaced as a real distinction here before. */}
       <div style={{background:C.navyLight,border:`1px solid ${C.navy}`,borderRadius:'12px',padding:'14px 16px',marginTop:'16px'}}>
-        <div style={{fontSize:'13px',fontWeight:700,color:C.navy,marginBottom:'4px'}}>Agents appointed to you ({appointedAgents.length})</div>
-        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>Offboarding only removes their appointment to you - they keep their own account and any other insurer they're appointed to.</div>
-        {appointedAgents.length===0&&<div style={{fontSize:'12px',color:C.textMuted}}>None yet.</div>}
-        {appointedAgents.map(r=>(
+        <div style={{fontSize:'13px',fontWeight:700,color:C.navy,marginBottom:'4px'}}>Independent agents ({appointedAgents.filter(r=>r.agents.agent_type==='independent').length})</div>
+        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>Not exclusive to you - they keep their own account and any other insurer they're appointed to. Offboarding only removes their appointment here.</div>
+        {appointedAgents.filter(r=>r.agents.agent_type==='independent').length===0&&<div style={{fontSize:'12px',color:C.textMuted}}>None yet.</div>}
+        {appointedAgents.filter(r=>r.agents.agent_type==='independent').map(r=>(
           <div key={r.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'6px'}}>
             <div>
               <div style={{fontSize:'13px'}}>{r.agents.full_name}</div>
@@ -1859,19 +1892,18 @@ function StaffScreen({ company }) {
       </div>
 
       <div style={{background:C.navyLight,border:`1px solid ${C.navy}`,borderRadius:'12px',padding:'14px 16px',marginTop:'16px'}}>
-        <div style={{fontSize:'13px',fontWeight:700,color:C.navy,marginBottom:'4px'}}>Bulk-appoint independent agents (CSV)</div>
-        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>For a management company or a whole roster you already know and want appointed - e.g. the agents at a captive-agent management firm. Goes straight to a real, active appointment for each one, no individual review. CSV columns: fullName, email, phone, licenseNumber.</div>
-        <input type="file" accept=".csv" onChange={e=>e.target.files?.[0]&&handleBulkFile(e.target.files[0])} style={{width:'100%',fontSize:'11px',marginBottom:'10px'}}/>
-        {bulkRows.length>0&&<div style={{fontSize:'12px',color:C.text,marginBottom:'10px'}}>{bulkFileName} - {bulkRows.length} agent{bulkRows.length!==1?'s':''} ready to appoint.</div>}
-        {bulkRows.length>0&&<Btn variant="navy" style={{width:'100%'}} onClick={runBulkAppoint} disabled={bulkRunning}>{bulkRunning?'Appointing…':`Appoint ${bulkRows.length} agent${bulkRows.length!==1?'s':''}`}</Btn>}
-        {bulkResults&&<div style={{marginTop:'10px',fontSize:'12px'}}>
-          <div style={{color:C.green,fontWeight:600}}>{bulkResults.filter(r=>r.ok).length} of {bulkResults.length} appointed.</div>
-          {bulkResults.filter(r=>!r.ok).length>0&&<div style={{color:C.red,marginTop:'6px'}}>{bulkResults.filter(r=>!r.ok).map((r,i)=><div key={i}>{r.email}: {r.message}</div>)}</div>}
-          {bulkResults.some(r=>r.tempPassword)&&<div style={{marginTop:'8px',background:C.amberLight,border:`0.5px solid ${C.amber}`,borderRadius:'8px',padding:'8px 10px',color:C.amber}}>
-            <div style={{fontWeight:600,marginBottom:'4px'}}>Email didn't go out for these - send the login yourself:</div>
-            {bulkResults.filter(r=>r.tempPassword).map((r,i)=><div key={i}>{r.email}: <strong>{r.tempPassword}</strong></div>)}
-          </div>}
-        </div>}
+        <div style={{fontSize:'13px',fontWeight:700,color:C.navy,marginBottom:'4px'}}>Captive agents ({appointedAgents.filter(r=>r.agents.agent_type==='captive').length})</div>
+        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'10px'}}>Tied to you alone at onboarding. Offboarding removes their only appointment.</div>
+        {appointedAgents.filter(r=>r.agents.agent_type==='captive').length===0&&<div style={{fontSize:'12px',color:C.textMuted}}>None yet.</div>}
+        {appointedAgents.filter(r=>r.agents.agent_type==='captive').map(r=>(
+          <div key={r.id} style={{background:'#fff',borderRadius:'8px',padding:'10px 12px',display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'6px'}}>
+            <div>
+              <div style={{fontSize:'13px'}}>{r.agents.full_name}</div>
+              <div style={{fontSize:'11px',color:C.textMuted}}>{r.agents.medsa_id}</div>
+            </div>
+            <span onClick={()=>offboardingId!==r.id&&offboardAgent(r)} style={{fontSize:'11px',color:C.red,cursor:'pointer',flexShrink:0}}>{offboardingId===r.id?'Offboarding…':'Offboard'}</span>
+          </div>
+        ))}
       </div>
 
       {decisionNotice&&<div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px 14px',marginTop:'16px',fontSize:'12px',color:C.green,fontWeight:600}}>✓ {decisionNotice}</div>}
