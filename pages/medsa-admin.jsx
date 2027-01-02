@@ -207,7 +207,7 @@ function PartnerChecklist({ entity, entityType, onChanged }) {
   }
 
   async function confirmPayment() {
-    if (!paymentNote.trim() || !paymentFile) return
+    if (!paymentFile) return
     setBusy('payment'); setError(null)
     try {
       const docPath = await uploadDoc(paymentFile, 'partner_checkpoints')
@@ -221,55 +221,60 @@ function PartnerChecklist({ entity, entityType, onChanged }) {
     { key:'payment', label:'Payment terms confirmed', done: !!entity.payment_confirmed_at, note: entity.payment_note },
   ]
 
+  // Per your call: no ✓/○ dots, no small inline button beside the label -
+  // item, then (if it isn't done yet) one big full-width button right
+  // below it, same look as "Set / renew contract date, or upload a
+  // contract" elsewhere on this same card.
+  const bigBtn = {width:'100%',marginTop:'6px',padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}
+
   return (
     <div style={{background:C.beige,borderRadius:'10px',padding:'12px',marginBottom:'10px'}}>
       <div style={{fontSize:'11px',color:C.textSub,fontWeight:600,marginBottom:'8px'}}>Partnership checkpoints - all three required before activation</div>
       {steps.map(s => (
-        <div key={s.key} style={{marginBottom:'6px'}}>
-          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:'8px'}}>
-            <div style={{fontSize:'12px',color:s.done?C.green:C.text,fontWeight:s.done?600:400}}>{s.done?'✓':'○'} {s.label}</div>
-            {/* Per your call ("two contract upload mechanisms for
-                insurers, clean it up"): this used to open its OWN
-                signer-name+upload form here, overlapping almost entirely
-                with InsuranceCompaniesTab's "Set / renew contract date,
-                or upload a contract" button (which additionally captures
-                an expiry date and archives the prior contract period) -
-                the two together meant admin could, and sometimes had to,
-                upload the identical document twice to satisfy one fact.
-                For an insurer this step is pure status - no button of its
-                own - since the one real mechanism now sits directly above
-                this whole checklist, not a separate disconnected control
-                elsewhere on the card. TPA clinics (a frozen, non-live
-                path) keep their own separate approval-time upload
-                untouched, so their "Mark signed" stays as it was. */}
-            {!s.done && s.key==='contract' && entityType==='tpa_clinic' && !showContractForm && <button onClick={()=>setShowContractForm(true)} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>Mark signed</button>}
-            {!s.done && s.key==='integration' && <button onClick={()=>runCheckpoint('integration')} disabled={busy==='integration'} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>{busy==='integration'?'Connecting…':'Connect API'}</button>}
-            {!s.done && s.key==='payment' && !showPaymentForm && <button onClick={()=>setShowPaymentForm(true)} style={{padding:'5px 10px',background:C.card,border:'none',borderRadius:'6px',fontSize:'11px',cursor:'pointer',whiteSpace:'nowrap'}}>Confirm</button>}
-          </div>
+        <div key={s.key} style={{marginBottom:'10px'}}>
+          <div style={{fontSize:'12px',color:s.done?C.green:C.text,fontWeight:s.done?600:400}}>{s.label}</div>
           {s.done && s.note && <div style={{fontSize:'11px',color:C.textMuted,marginTop:'2px'}}>{s.note}</div>}
           {s.done && s.key==='contract' && entity.contract_doc_url && <div onClick={()=>supabase.storage.from('partner-contracts').createSignedUrl(entity.contract_doc_url,300).then(({data})=>data?.signedUrl&&window.open(data.signedUrl,'_blank'))} style={{fontSize:'11px',color:C.green,cursor:'pointer',marginTop:'2px'}}>View uploaded document</div>}
           {s.done && s.key==='payment' && entity.payment_doc_url && <div onClick={()=>supabase.storage.from('partner-contracts').createSignedUrl(entity.payment_doc_url,300).then(({data})=>data?.signedUrl&&window.open(data.signedUrl,'_blank'))} style={{fontSize:'11px',color:C.green,cursor:'pointer',marginTop:'2px'}}>View uploaded document</div>}
           {s.done && s.key==='integration' && <div style={{fontSize:'11px',color:usage?.callCount?C.green:C.amber,marginTop:'2px'}}>{usage==null?'Checking real usage…':usage.callCount?`Actually used - ${usage.callCount} call${usage.callCount===1?'':'s'}, last ${new Date(usage.lastCall.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}`:'⚠ Key issued but never actually called yet - not really connected until it is'}</div>}
+          {/* Per your call ("two contract upload mechanisms for insurers,
+              clean it up"): this used to open its OWN signer-name+upload
+              form here, overlapping almost entirely with
+              InsuranceCompaniesTab's "Set / renew contract date, or
+              upload a contract" button (which additionally captures an
+              expiry date and archives the prior contract period) - the
+              two together meant admin could, and sometimes had to, upload
+              the identical document twice to satisfy one fact. For an
+              insurer this step is pure status - no button of its own -
+              since the one real mechanism now sits directly above this
+              whole checklist, not a separate disconnected control
+              elsewhere on the card. TPA clinics (a frozen, non-live path)
+              keep their own separate approval-time upload untouched, so
+              their "Mark signed" stays as it was. */}
+          {!s.done && s.key==='contract' && entityType==='tpa_clinic' && !showContractForm && <button onClick={()=>setShowContractForm(true)} style={bigBtn}>Mark signed</button>}
+          {!s.done && s.key==='integration' && <button onClick={()=>runCheckpoint('integration')} disabled={busy==='integration'} style={bigBtn}>{busy==='integration'?'Connecting…':'Connect API'}</button>}
+          {!s.done && s.key==='payment' && !showPaymentForm && <button onClick={()=>setShowPaymentForm(true)} style={bigBtn}>Confirm</button>}
+
+          {showContractForm && s.key==='contract' && <div style={{marginTop:'6px'}}>
+            <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Date, the signed document itself, and who signed it.</div>
+            <input value={signerName} onChange={e=>setSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'6px',marginBottom:'6px',boxSizing:'border-box'}}/>
+            <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'6px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+              {contractFile?.name || 'Upload signed contract (required)'}
+              <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setContractFile(e.target.files?.[0]||null)}/>
+            </label>
+            <button onClick={confirmContract} disabled={!signerName.trim()||!contractFile||busy==='contract'} style={{width:'100%',padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>{busy==='contract'?'Saving…':'Confirm'}</button>
+          </div>}
+          {showPaymentForm && s.key==='payment' && <div style={{marginTop:'6px'}}>
+            <input value={paymentNote} onChange={e=>setPaymentNote(e.target.value)} placeholder="Note (optional) - e.g. Invoiced monthly, net 30" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'6px',marginBottom:'6px',boxSizing:'border-box'}}/>
+            <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'6px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+              {paymentFile?.name || 'Upload payment terms document (required)'}
+              <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setPaymentFile(e.target.files?.[0]||null)}/>
+            </label>
+            <button onClick={confirmPayment} disabled={!paymentFile||busy==='payment'} style={{width:'100%',padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>{busy==='payment'?'Saving…':'Confirm'}</button>
+          </div>}
         </div>
       ))}
 
-      {showContractForm && <div style={{marginTop:'6px'}}>
-        <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Date, the signed document itself, and who signed it.</div>
-        <input value={signerName} onChange={e=>setSignerName(e.target.value)} placeholder="Full name of signatory" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'6px',marginBottom:'6px',boxSizing:'border-box'}}/>
-        <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'6px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
-          {contractFile?.name || 'Upload signed contract (required)'}
-          <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setContractFile(e.target.files?.[0]||null)}/>
-        </label>
-        <button onClick={confirmContract} disabled={!signerName.trim()||!contractFile||busy==='contract'} style={{width:'100%',padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>{busy==='contract'?'Saving…':'Confirm'}</button>
-      </div>}
-      {showPaymentForm && <div style={{marginTop:'6px'}}>
-        <input value={paymentNote} onChange={e=>setPaymentNote(e.target.value)} placeholder="e.g. Invoiced monthly, net 30" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'6px',marginBottom:'6px',boxSizing:'border-box'}}/>
-        <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'6px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
-          {paymentFile?.name || 'Upload payment terms document (required)'}
-          <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setPaymentFile(e.target.files?.[0]||null)}/>
-        </label>
-        <button onClick={confirmPayment} disabled={!paymentNote.trim()||!paymentFile||busy==='payment'} style={{width:'100%',padding:'8px 12px',background:C.green,color:'#fff',border:'none',borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>{busy==='payment'?'Saving…':'Confirm'}</button>
-      </div>}
       {apiKeyResult && <div style={{background:C.greenXLight,border:`0.5px solid ${C.green}`,borderRadius:'8px',padding:'10px',marginTop:'8px',fontSize:'11px',wordBreak:'break-all'}}>API key: <strong>{apiKeyResult}</strong><div style={{color:C.textMuted,marginTop:'4px'}}>Only shown once - relay to their technical team now. This just issues the credential; it isn't really "connected" until their system actually calls it (see below once they have).</div></div>}
       {error && <div style={{fontSize:'11px',color:C.red,marginTop:'6px'}}>{error}</div>}
     </div>
@@ -902,12 +907,18 @@ function PartnersTab() {
   const [savedSubscriptionFeeId, setSavedSubscriptionFeeId] = useState(null)
   const [markingFeeId, setMarkingFeeId] = useState(null)
   const [markFeeError, setMarkFeeError] = useState(null)
-  // aq2-16 gap fix: the audit log was being written (every matching-engine
-  // flag, every underwriter decision) but nothing ever read it back - this
-  // is that read-side, one insurer's own cases, loaded on demand.
-  const [auditLogOpenId, setAuditLogOpenId] = useState(null)
-  const [auditLogEntries, setAuditLogEntries] = useState({})
-  const [auditLogLoading, setAuditLogLoading] = useState(null)
+  const [annualPaymentFormId, setAnnualPaymentFormId] = useState(null)
+  const [annualPaymentFile, setAnnualPaymentFile] = useState(null)
+  const [annualPaymentNote, setAnnualPaymentNote] = useState('')
+  // Per your call: the underwriting audit log came off this page entirely
+  // (that belongs on the insurer's own portal, not something Medsa admin
+  // needs to see) - in its place, the real payment history this round
+  // actually asked for: every "payment terms confirmed" checkpoint and
+  // every annual platform-fee confirmation, both now logged to
+  // insurer_payment_history (set_partner_checkpoint.js /
+  // confirm_annual_payment.js), read back here the same on-demand way.
+  const [paymentHistoryOpenId, setPaymentHistoryOpenId] = useState(null)
+  const [paymentHistoryEntries, setPaymentHistoryEntries] = useState({})
 
   const [uploadError, setUploadError] = useState(null)
 
@@ -1047,17 +1058,12 @@ function PartnersTab() {
     }
   }
 
-  async function toggleAuditLog(company) {
-    if (auditLogOpenId === company.id) { setAuditLogOpenId(null); return }
-    setAuditLogOpenId(company.id)
-    if (!auditLogEntries[company.id]) {
-      setAuditLogLoading(company.id)
-      const res = await fetch('/api/admin/list_underwriting_audit_log', {
-        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ companyName: company.name }),
-      })
-      const data = await res.json()
-      setAuditLogEntries(prev => ({ ...prev, [company.id]: data.entries || [] }))
-      setAuditLogLoading(null)
+  async function togglePaymentHistory(company) {
+    if (paymentHistoryOpenId === company.id) { setPaymentHistoryOpenId(null); return }
+    setPaymentHistoryOpenId(company.id)
+    if (!paymentHistoryEntries[company.id]) {
+      const { data } = await supabase.from('insurer_payment_history').select('*').eq('company_id', company.id).order('created_at', { ascending: false })
+      setPaymentHistoryEntries(prev => ({ ...prev, [company.id]: data || [] }))
     }
   }
 
@@ -1071,22 +1077,33 @@ function PartnersTab() {
   // also what the admin uses to record that the FIRST year's transfer
   // actually landed, before this insurer ever gets a login - receive
   // payment first, not bill-after-activating.
-  // Real bug fix: this used to discard the Supabase response entirely -
-  // if the write failed for any reason (a stale cached bundle still
-  // naming a pre-rename column, a permissions hiccup, a dropped
-  // connection), the admin saw nothing happen with no indication why,
-  // which read as "the button doesn't work." Now actually checks the
-  // error and surfaces it instead of failing silently.
-  async function markBankTransferReceived(company) {
+  // Per your call: a real invoice after confirming, not just a status
+  // flip - moved server-side (confirm_annual_payment.js) so the same
+  // request can also require the uploaded invoice/receipt, email it as an
+  // attachment, and log it to insurer_payment_history (see "Payment
+  // history" below), same as the one-time "payment terms confirmed"
+  // checkpoint now does.
+  async function confirmAnnualPayment(company) {
+    if (!annualPaymentFile) return
     setMarkingFeeId(company.id)
     setMarkFeeError(null)
-    const until = new Date(); until.setFullYear(until.getFullYear() + 1)
-    const { error } = await supabase.from('insurance_companies').update({
-      platform_fee_status: 'active', subscription_payment_method: 'bank', platform_fee_paid_through: until.toISOString(),
-    }).eq('id', company.id)
-    setMarkingFeeId(null)
-    if (error) { setMarkFeeError({ id: company.id, message: error.message }); return }
-    load()
+    try {
+      const path = `annual_payment/${company.id}-${Date.now()}-${annualPaymentFile.name}`
+      const { error: upErr } = await supabase.storage.from('partner-contracts').upload(path, annualPaymentFile)
+      if (upErr) throw new Error(upErr.message)
+      const res = await fetch('/api/admin/confirm_annual_payment', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ companyId: company.id, docPath: path, note: annualPaymentNote.trim() || null }),
+      })
+      const data = await res.json()
+      if (data.status !== 'OK') throw new Error(data.message)
+      setAnnualPaymentFormId(null); setAnnualPaymentFile(null); setAnnualPaymentNote('')
+      load()
+    } catch (e) {
+      setMarkFeeError({ id: company.id, message: e.message })
+    } finally {
+      setMarkingFeeId(null)
+    }
   }
 
   // Self-serve signup (/insurer-signup) and this page's own "Onboard a
@@ -1326,27 +1343,30 @@ function PartnersTab() {
               underwriting_delegated_to_medsa stays false for every
               insurer; the flag and list_queue.js/decide.js's medsaStaff
               branch stay defined/untouched (frozen, not deleted) as a
-              seam, not a live path. */}
-          <div style={{marginBottom:'6px'}}>
-            <button onClick={()=>toggleAuditLog(c)} style={{padding:'4px 10px',fontSize:'11px',fontWeight:600,border:`0.5px solid ${C.border}`,borderRadius:'6px',cursor:'pointer',background:C.card,color:C.textSub}}>
-              {auditLogOpenId===c.id?'▾':'▸'} Underwriting audit log
-            </button>
-            {auditLogOpenId===c.id&&<div style={{marginTop:'6px',background:C.beige,borderRadius:'8px',padding:'10px 12px',maxHeight:'220px',overflowY:'auto'}}>
-              {auditLogLoading===c.id&&<div style={{fontSize:'11px',color:C.textMuted}}>Loading…</div>}
-              {auditLogLoading!==c.id&&(auditLogEntries[c.id]||[]).length===0&&<div style={{fontSize:'11px',color:C.textMuted}}>No underwriting activity yet for this insurer.</div>}
-              {(auditLogEntries[c.id]||[]).map(e=>(
-                <div key={e.id} style={{fontSize:'11px',color:C.textSub,padding:'6px 0',borderBottom:`0.5px solid ${C.border}`}}>
-                  <span style={{fontWeight:600}}>{e.action}</span> — {e.planName||'Unknown plan'} ({e.applicantName||'Unnamed applicant'}) by {e.actor_type==='medsa_staff'?'Medsa staff':e.actor_type==='underwriter'?(e.actor_name||'underwriter'):'the system'}
-                  {e.detail&&<div style={{color:C.textMuted,marginTop:'2px'}}>{e.detail}</div>}
-                  <div style={{color:C.textMuted,fontSize:'10px',marginTop:'2px'}}>{new Date(e.created_at).toLocaleString('en-HK')}</div>
-                </div>
-              ))}
-            </div>}
-          </div>
-          {c.platform_fee_status!=='active'&&c.platform_fee_hkd_annual&&
-            <button onClick={()=>markBankTransferReceived(c)} disabled={markingFeeId===c.id} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{markingFeeId===c.id?'Marking…':`Mark ${c.status==='pending'?"first year's":"this year's"} bank transfer received`}</button>}
-          {c.platform_fee_status==='active'&&
-            <button onClick={()=>markBankTransferReceived(c)} disabled={markingFeeId===c.id} style={{width:'100%',marginBottom:'8px',padding:'6px',background:C.card,border:'none',borderRadius:'8px',fontSize:'11px',cursor:'pointer'}}>{markingFeeId===c.id?'Marking…':'Advance another year (next transfer received)'}</button>}
+              seam, not a live path. Per your call, the audit log itself
+              came off this page - that's visibility the insurer's own
+              portal should have, not Medsa admin. */}
+          {annualPaymentFormId===c.id ? (
+            <div style={{background:C.beige,borderRadius:'8px',padding:'10px 12px',marginBottom:'8px'}}>
+              <div style={{fontSize:'11px',color:C.textSub,marginBottom:'6px'}}>Upload the invoice/receipt - emailed to {c.contact_email||'their contact'} as a downloadable attachment, and logged below in payment history.</div>
+              <input value={annualPaymentNote} onChange={e=>setAnnualPaymentNote(e.target.value)} placeholder="Note (optional)" style={{width:'100%',padding:'8px',fontSize:'12px',border:`0.5px solid ${C.border}`,borderRadius:'6px',marginBottom:'6px',boxSizing:'border-box'}}/>
+              <label style={{display:'block',width:'100%',padding:'8px',border:`1px dashed ${C.border}`,borderRadius:'6px',fontSize:'11px',color:C.textSub,textAlign:'center',cursor:'pointer',boxSizing:'border-box',marginBottom:'6px'}}>
+                {annualPaymentFile?.name || 'Upload invoice/receipt (required)'}
+                <input type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={e=>setAnnualPaymentFile(e.target.files?.[0]||null)}/>
+              </label>
+              <div style={{display:'flex',gap:'8px'}}>
+                <button onClick={()=>{setAnnualPaymentFormId(null);setAnnualPaymentFile(null);setAnnualPaymentNote('')}} style={{flex:1,padding:'8px',background:'transparent',border:`0.5px solid ${C.border}`,borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>Cancel</button>
+                <button onClick={()=>confirmAnnualPayment(c)} disabled={!annualPaymentFile||markingFeeId===c.id} style={{flex:1,padding:'8px',background:C.green,color:'#fff',border:'none',borderRadius:'6px',fontSize:'12px',cursor:'pointer'}}>{markingFeeId===c.id?'Saving…':'Confirm'}</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {c.platform_fee_status!=='active'&&c.platform_fee_hkd_annual&&
+                <button onClick={()=>setAnnualPaymentFormId(c.id)} style={{width:'100%',marginBottom:'8px',padding:'8px',background:C.navy,color:'#fff',border:'none',borderRadius:'8px',fontSize:'12px',fontWeight:600,cursor:'pointer'}}>{`Mark ${c.status==='pending'?"first year's":"this year's"} bank transfer received`}</button>}
+              {c.platform_fee_status==='active'&&
+                <button onClick={()=>setAnnualPaymentFormId(c.id)} style={{width:'100%',marginBottom:'8px',padding:'6px',background:C.card,border:'none',borderRadius:'8px',fontSize:'11px',cursor:'pointer'}}>Advance another year (next transfer received)</button>}
+            </>
+          )}
           {markFeeError?.id===c.id&&<div style={{fontSize:'11px',color:C.red,marginBottom:'8px'}}>Could not save: {markFeeError.message}</div>}
           <div style={{display:'flex',gap:'8px',marginBottom:'6px'}}>
             <button onClick={()=>toggleStatus(c)} style={{flex:1,padding:'8px',background:C.card,border:'none',borderRadius:'8px',fontSize:'12px',cursor:'pointer'}}>{c.status==='active'?'Deactivate':'Reactivate'}</button>
@@ -1355,13 +1375,29 @@ function PartnersTab() {
           <button onClick={()=>loadHistory(c)} style={{padding:'4px 10px',fontSize:'11px',fontWeight:600,border:`0.5px solid ${C.border}`,borderRadius:'6px',cursor:'pointer',background:C.card,color:C.textSub}}>
             {historyOpenId===c.id?'▾':'▸'} Contract history
           </button>
-          {historyOpenId===c.id&&<div style={{marginTop:'6px',background:C.beige,borderRadius:'8px',padding:'10px 12px'}}>
+          {historyOpenId===c.id&&<div style={{marginTop:'6px',marginBottom:'6px',background:C.beige,borderRadius:'8px',padding:'10px 12px'}}>
             {!historyEntries[c.id]&&<div style={{fontSize:'11px',color:C.textMuted}}>Loading…</div>}
             {historyEntries[c.id]&&historyEntries[c.id].length===0&&<div style={{fontSize:'11px',color:C.textMuted}}>No past contracts on file yet.</div>}
             {(historyEntries[c.id]||[]).map(h=>(
               <div key={h.id} style={{fontSize:'11px',color:C.textSub,padding:'6px 0',borderBottom:`0.5px solid ${C.border}`,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
                 <span>{h.start_date||'?'} – {h.end_date||'?'}{h.verified_by?` · verified by ${h.verified_by}`:''}</span>
                 {h.file_path&&<span onClick={()=>viewInsurerContract(h.file_path)} style={{color:C.accent||'#2f5dd6',cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>View</span>}
+              </div>
+            ))}
+          </div>}
+          <button onClick={()=>togglePaymentHistory(c)} style={{padding:'4px 10px',fontSize:'11px',fontWeight:600,border:`0.5px solid ${C.border}`,borderRadius:'6px',cursor:'pointer',background:C.card,color:C.textSub}}>
+            {paymentHistoryOpenId===c.id?'▾':'▸'} Payment history
+          </button>
+          {paymentHistoryOpenId===c.id&&<div style={{marginTop:'6px',background:C.beige,borderRadius:'8px',padding:'10px 12px'}}>
+            {!paymentHistoryEntries[c.id]&&<div style={{fontSize:'11px',color:C.textMuted}}>Loading…</div>}
+            {paymentHistoryEntries[c.id]&&paymentHistoryEntries[c.id].length===0&&<div style={{fontSize:'11px',color:C.textMuted}}>No payments on file yet.</div>}
+            {(paymentHistoryEntries[c.id]||[]).map(h=>(
+              <div key={h.id} style={{fontSize:'11px',color:C.textSub,padding:'6px 0',borderBottom:`0.5px solid ${C.border}`,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                <div>
+                  <div>{h.payment_type==='annual_platform_fee'?'Annual platform fee':'Payment terms confirmed'}{h.amount_hkd?` · HK$${h.amount_hkd.toLocaleString()}`:''}</div>
+                  <div style={{color:C.textMuted,marginTop:'2px'}}>{new Date(h.created_at).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}{h.period_paid_through?` · paid through ${new Date(h.period_paid_through).toLocaleDateString('en-HK',{day:'numeric',month:'short',year:'numeric'})}`:''}{h.emailed?' · emailed':' · not emailed'}{h.note?` · ${h.note}`:''}</div>
+                </div>
+                {h.invoice_doc_url&&<span onClick={()=>viewInsurerContract(h.invoice_doc_url)} style={{color:C.accent||'#2f5dd6',cursor:'pointer',flexShrink:0,marginLeft:'8px'}}>View</span>}
               </div>
             ))}
           </div>}

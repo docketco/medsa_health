@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { generateApiKey, hashApiKey } from '../../../lib/apiAuth'
+import { sendEmail } from '../../../lib/email'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
@@ -64,17 +65,38 @@ export default async function handler(req, res) {
   }
 
   if (checkpoint === 'payment') {
-    // Same hardening as the contract checkpoint above - a typed note was
-    // never real proof that payment terms were actually agreed in
-    // writing. Now requires the real document (signed terms, an invoice
-    // schedule, whatever they actually exchanged) alongside the note.
+    // Same hardening as the contract checkpoint above - requires the real
+    // document (signed terms, an invoice schedule, whatever they actually
+    // exchanged), proof a typed note alone never was. Per your call, the
+    // note itself is optional - it was blocking Confirm even when the
+    // uploaded document already said everything needed.
     const { note, docPath } = req.body || {}
-    if (!note?.trim()) return res.status(400).json({ status: 'ERROR', message: 'note is required.' })
     if (!docPath) return res.status(400).json({ status: 'ERROR', message: 'Upload the payment terms document before confirming.' })
     const { error } = await supabase.from(table).update({
-      payment_confirmed_at: new Date().toISOString(), payment_note: note.trim(), payment_doc_url: docPath,
+      payment_confirmed_at: new Date().toISOString(), payment_note: note?.trim() || null, payment_doc_url: docPath,
     }).eq('id', id)
     if (error) return res.status(500).json({ status: 'ERROR', message: error.message })
+
+    // Per your call: an invoice after payment is confirmed, not just a
+    // status flip - the same uploaded document, emailed as an attachment
+    // (downloadable right there) and logged so there's a real history,
+    // not only a single payment_confirmed_at timestamp. Insurer-only -
+    // a TPA clinic (frozen, non-live path) has no insurer_payment_history
+    // row to attach this to.
+    if (entityType === 'insurer' && entity.contact_email) {
+      const { data: fileData } = await supabase.storage.from('partner-contracts').download(docPath)
+      const attachments = fileData ? [{ filename: docPath.split('/').pop(), content: Buffer.from(await fileData.arrayBuffer()).toString('base64') }] : []
+      const emailResult = await sendEmail({
+        to: entity.contact_email,
+        subject: `Medsa Health - payment terms confirmed for ${entity.name}`,
+        html: `<p>Hi ${entity.contact_name || 'there'},</p><p>This confirms Medsa has recorded payment terms for ${entity.name}.${note?.trim() ? ` Note: "${note.trim()}".` : ''} The document on file is attached for your records.</p>`,
+        attachments,
+      })
+      await supabase.from('insurer_payment_history').insert({
+        company_id: id, payment_type: 'payment_terms_checkpoint', note: note?.trim() || null,
+        invoice_doc_url: docPath, confirmed_by: 'Medsa admin', emailed: !!emailResult.sent,
+      })
+    }
     return res.status(200).json({ status: 'OK' })
   }
 
