@@ -44,10 +44,20 @@ export default async function handler(req, res) {
   const { data: institution } = await supabase.from('institutions').select('id, name').eq('id', institutionId).maybeSingle()
   if (!institution) return res.status(404).json({ status: 'ERROR', message: 'Institution not found.' })
 
-  const { data: existing } = await supabase.from('agents').select('id, full_name, email').ilike('email', email.trim()).maybeSingle()
+  const { data: existing } = await supabase.from('agents').select('id, full_name, email, agent_type, institution_id').ilike('email', email.trim()).maybeSingle()
 
   let agentId, isNew, tempPassword = null
   if (existing) {
+    // Real gap found live-testing: a captive agent is "tied to you
+    // alone at onboarding" (StaffScreen's own description) - but
+    // nothing here actually checked that before creating a second
+    // appointment at a different insurer. An independent agent working
+    // multiple insurers is the intended multi-insurer case; a captive
+    // one appearing at a second insurer would silently contradict the
+    // one thing "captive" is supposed to mean.
+    if (existing.agent_type === 'captive' && existing.institution_id !== institutionId) {
+      return res.status(400).json({ status: 'ERROR', message: 'This agent is a captive agent already tied to another insurer and cannot be appointed elsewhere.' })
+    }
     agentId = existing.id
     isNew = false
   } else {
