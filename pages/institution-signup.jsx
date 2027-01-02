@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { supabase } from '../lib/supabase'
 import C from '../components/shared/colours'
+import { isValidEmail, isValidPhone } from '../lib/validators'
 
 // medsa.health/institution-signup - the self-serve request a large
 // contracted institution (fd.gov.hk/ha.org.hk type) fills in themselves,
@@ -31,6 +32,8 @@ export default function InstitutionSignupPage() {
     setError(null)
     if (!institutionName.trim()) { setError('Institution name is required.'); return }
     if (!contactName.trim() || !contactEmail.trim()) { setError('Your name and email are required.'); return }
+    if (!isValidEmail(contactEmail)) { setError('That doesn\'t look like a real email address.'); return }
+    if (!isValidPhone(phone)) { setError('That doesn\'t look like a real phone number.'); return }
     setSaving(true)
     try {
       const { error: insErr } = await supabase.from('contracted_scan_domains').insert({

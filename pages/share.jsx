@@ -4,6 +4,7 @@ import { resolveScannedPatient } from '../lib/scannedPatientCode'
 import C from '../components/shared/colours'
 import QrScanner from '../components/QrScanner'
 import { postJSON } from '../lib/apiFetch'
+import { isValidEmail, isValidPhone } from '../lib/validators'
 
 // medsa.health/share - public, no Medsa login required (that's the whole
 // point - it's for a clinic that ISN'T on Medsa). For a non-Medsa clinic
@@ -204,6 +205,8 @@ export default function SharePage() {
     if (!f.clinicName.trim() || !f.phone.trim() || !f.address.trim() || !f.email.trim()) {
       setManualSubmitError('Clinic name, phone, address, and email are all required.'); return
     }
+    if (!isValidEmail(f.email)) { setManualSubmitError('That doesn\'t look like a real email address.'); return }
+    if (!isValidPhone(f.phone)) { setManualSubmitError('That doesn\'t look like a real phone number.'); return }
     setManualSubmitting(true); setManualSubmitError(null)
     const result = await postJSON('/api/cds/submit_clinic_verification_request', { clinicName: f.clinicName, phone: f.phone, address: f.address, email: f.email })
     setManualSubmitting(false)

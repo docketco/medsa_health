@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { isValidEmail, isValidPhone } from '../../../lib/validators'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
@@ -17,6 +18,8 @@ export default async function handler(req, res) {
   if (!clinicName?.trim() || !phone?.trim() || !address?.trim() || !email?.trim()) {
     return res.status(400).json({ status: 'ERROR', message: 'Clinic name, phone, address, and email are all required.' })
   }
+  if (!isValidEmail(email)) return res.status(400).json({ status: 'ERROR', message: 'That doesn\'t look like a real email address.' })
+  if (!isValidPhone(phone)) return res.status(400).json({ status: 'ERROR', message: 'That doesn\'t look like a real phone number.' })
 
   const { error } = await supabase.from('clinic_verification_requests').insert({
     clinic_name: clinicName.trim(), phone: phone.trim(), address: address.trim(), email: email.trim().toLowerCase(),

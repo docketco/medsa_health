@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { supabase } from '../lib/supabase'
 import C from '../components/shared/colours'
 import { GOVERNMENT_SCHEMES } from '../lib/governmentSchemes'
+import { isValidEmail, isValidPhone } from '../lib/validators'
 
 // medsa.health/clinic-signup - the actual missing piece. StaffLogin only
 // ever worked for a clinic that already had an institution row and at
@@ -52,6 +53,8 @@ export default function ClinicSignupPage() {
     if (!clinicName.trim()) { setError('Clinic name is required.'); return }
     if (!adminFirstName.trim() || !adminEmail.trim()) { setError('Your name and email are required.'); return }
     if (adminEmail.trim().toLowerCase() !== adminEmailConfirm.trim().toLowerCase()) { setError('Email and confirm email don\'t match.'); return }
+    if (!isValidEmail(adminEmail)) { setError('That doesn\'t look like a real email address.'); return }
+    if (!isValidPhone(phone)) { setError('That doesn\'t look like a real phone number.'); return }
     setSaving(true)
     try {
       // Real check against the live registries - same one used

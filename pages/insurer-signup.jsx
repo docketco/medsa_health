@@ -19,6 +19,7 @@
 import { useState } from 'react'
 import C from '../components/shared/colours'
 import MedsaLogo from '../components/shared/MedsaLogo'
+import { isValidEmail, isValidPhone } from '../lib/validators'
 
 export default function InsurerSignupPage() {
   const [stage, setStage] = useState('form') // form | done
@@ -33,6 +34,8 @@ export default function InsurerSignupPage() {
     setError(null)
     if (!companyName.trim()) { setError('Company name is required.'); return }
     if (!contactEmail.trim()) { setError('Contact email is required.'); return }
+    if (!isValidEmail(contactEmail)) { setError('That doesn\'t look like a real email address.'); return }
+    if (!isValidPhone(contactPhone)) { setError('That doesn\'t look like a real phone number.'); return }
     setSaving(true)
     try {
       const res = await fetch('/api/insurer/signup', {

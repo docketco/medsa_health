@@ -20,6 +20,7 @@
 
 import { createClient } from '@supabase/supabase-js'
 import { sendEmail } from '../../../lib/email'
+import { isValidEmail, isValidPhone } from '../../../lib/validators'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 
@@ -29,6 +30,11 @@ export default async function handler(req, res) {
   if (!companyName?.trim() || !contactEmail?.trim()) {
     return res.status(400).json({ status: 'ERROR', message: 'companyName and contactEmail are required.' })
   }
+  // Client-side already gates this (insurer-signup.jsx) - repeated here
+  // since this route is reachable directly, same boundary-validation
+  // pattern as the rest of the app's server routes.
+  if (!isValidEmail(contactEmail)) return res.status(400).json({ status: 'ERROR', message: 'That doesn\'t look like a real email address.' })
+  if (!isValidPhone(contactPhone)) return res.status(400).json({ status: 'ERROR', message: 'That doesn\'t look like a real phone number.' })
 
   const { data: existing } = await supabase.from('insurance_companies')
     .select('id, status').ilike('contact_email', contactEmail.trim()).maybeSingle()
